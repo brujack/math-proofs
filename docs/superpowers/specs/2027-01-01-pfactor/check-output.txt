@@ -1,0 +1,53 @@
+      1  13,786 steps are evaluations of f
+      1  2^127 - 1: the answer says (prime)
+      1  99991 is the last
+      1  Cole
+     65  Pfactor.power_found
+      1  Pfactor.rho_cole
+      1  Pfactor.rho_needs
+      1  Pfactor.run_parked
+    780  Pfactor.steps
+      7  README text
+      1  Rust: no line says that only the test accepted it
+     88  U and V by their recursion
+      1  a test that accepts a composite: second kind
+      1  but no output line says so
+   7738  composites refused
+    780  conclusion of Pfactor.factorize
+   3157  conclusion of Pfactor.trial
+  13786  evaluations for Cole's number
+   1499  facts
+    536  finished answers
+   2710  lines of the Rust program
+   1501  list of divisors
+      1  list of primes
+      1  no composite below 20000 passes
+     36  parked first, settled later
+      1  parked parts without a common step
+   2255  primes pass
+      4  reference products
+      4  reference text
+   7494  rho: conclusion
+   1229  rho: failed with m
+      4  rho: large numbers
+      3  rho: later batches
+   7494  rho: the real function
+   1449  rho: walked back
+    657  steps: accepted
+     38  steps: accepted after parking
+    289  steps: parked
+     65  steps: perfect power
+    455  steps: split
+      1  the README's table for 8051
+      1  the record of 761838257287 says bpsw
+   2255  the search for D
+  16491  the test against the real gmpy2
+    780  the whole program
+   3157  trial division
+   3157  trial division in Rust's order
+     35  trial division: rest above 1
+      1  two halves
+    244  unfinished answers
+      8  wrong variants caught
+real gmpy2 compared: True
+failures: 0 []

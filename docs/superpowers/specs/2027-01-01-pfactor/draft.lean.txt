@@ -1,0 +1,2289 @@
+module
+
+public import Mathlib.Algebra.BigOperators.Group.List.Basic
+public import Mathlib.Data.Nat.Factorization.Basic
+public import Mathlib.Data.Nat.Prime.Basic
+public import Mathlib.Data.Nat.Size
+public import Mathlib.Data.Nat.Totient
+public import Mathlib.NumberTheory.Divisors
+public import Mathlib.NumberTheory.LegendreSymbol.JacobiSymbol
+import Mathlib.NumberTheory.ArithmeticFunction.Misc
+import Mathlib.Tactic.Primality
+import Mathlib.FieldTheory.Finite.Basic
+import Mathlib.FieldTheory.IsAlgClosed.AlgebraicClosure
+import Mathlib.Data.Nat.MaxPowDiv
+import Mathlib.Data.Nat.PadicValNat
+import Mathlib.Algebra.Order.BigOperators.Group.List
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum.LegendreSymbol
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Ring
+
+/-!
+# Taking a number apart
+
+The programs `pfactor.py` and `pfactor-rs` write a number as a product of primes. The theorems say that the
+answer multiplies back to the number, which of the printed primes are proved and which only passed a test, that a
+part called composite is composite, that the search by rho overlooks nothing, and that Cole's two factors are
+primes.
+-/
+
+public section
+
+/-- The inner loop of both programs, `while v divides w: w = w / v; e = e + 1`, written as two functions:
+`R v w` is what is left of `w`, and `E v w` is how often `v` was divided out. There are such functions,
+and for 360 they give 2 three times with 45 left, then 3 twice with 5 left. -/
+theorem Pfactor.loops_exist : ∃ R E : ℕ → ℕ → ℕ,
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    E 2 360 = 3 ∧ R 2 360 = 45 ∧ E 3 45 = 2 ∧ R 3 45 = 5 := by
+  have key : ∀ v w, 1 < v → 0 < w → v ∣ w →
+      Nat.maxPowDvdDiv v w = ((Nat.maxPowDvdDiv v (w / v)).1 + 1, (Nat.maxPowDvdDiv v (w / v)).2) := by
+    rintro v _ hv hw ⟨k, rfl⟩
+    have hk : k ≠ 0 := by rintro rfl; simp at hw
+    rw [Nat.mul_div_cancel_left k (by omega), Nat.maxPowDvdDiv_base_mul hv hk]
+    have h := Nat.maxPowDvdDiv_base_pow_mul hv hk 0
+    simp only [pow_zero, one_mul, add_zero] at h
+    rw [h]
+  refine ⟨fun v w => (Nat.maxPowDvdDiv v w).2, fun v w => (Nat.maxPowDvdDiv v w).1, ?_, ?_, ?_⟩
+  · intro v w hv hw
+    dsimp only
+    split_ifs with h
+    · rw [key v w hv hw h]
+    · rw [Nat.maxPowDvdDiv_of_not_dvd h]
+  · intro v w hv hw
+    dsimp only
+    split_ifs with h
+    · rw [key v w hv hw h]
+    · rw [Nat.maxPowDvdDiv_of_not_dvd h]
+  · have a : Nat.maxPowDvdDiv 2 360 = (3, 45) :=
+      Nat.maxPowDvdDiv_of_pow_mul_eq (by norm_num) (by norm_num) (by norm_num)
+    have b : Nat.maxPowDvdDiv 3 45 = (2, 5) :=
+      Nat.maxPowDvdDiv_of_pow_mul_eq (by norm_num) (by norm_num) (by norm_num)
+    simp [a, b]
+
+/-- The condition `0 < w` on that loop: for `w = 0` it never ends, since every `v` divides 0. Both
+programs return 0 unchanged before the loop, and their command lines refuse it. -/
+theorem Pfactor.zero_hangs : ¬ ∃ E : ℕ → ℕ → ℕ,
+    ∀ v w, 1 < v → E v w = if v ∣ w then E v (w / v) + 1 else 0 := by
+  rintro ⟨E, h⟩
+  have := h 2 0 (by norm_num)
+  simp at this
+
+/-- What the inner loop gives, for any `v` above 1, prime or not: `v` to the power `E v w`, times `R v w`,
+is `w`; `v` does not divide `R v w`; and `R v w` is not 0. -/
+theorem Pfactor.divide_out (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (v w : ℕ) (hv : 1 < v) (hw : 0 < w) :
+    v ^ E v w * R v w = w ∧ ¬ v ∣ R v w ∧ 0 < R v w := by
+  induction w using Nat.strong_induction_on with
+  | _ w ih =>
+    rw [hR v w hv hw, hE v w hv hw]
+    by_cases h : v ∣ w
+    · obtain ⟨k, rfl⟩ := h
+      have hk : 0 < k := Nat.pos_of_mul_pos_left hw |> fun _ => by
+        rcases Nat.eq_zero_or_pos k with h | h
+        · simp [h] at hw
+        · exact h
+      have h1 : v * k / v = k := Nat.mul_div_cancel_left k (by omega)
+      obtain ⟨a, b, c⟩ := ih k (by nlinarith) hk
+      simp only [dvd_mul_right, ite_true, h1]
+      refine ⟨?_, b, c⟩
+      rw [pow_succ]
+      calc v ^ E v k * v * R v k = v * (v ^ E v k * R v k) := by ring
+        _ = v * k := by rw [a]
+    · simp [h, hw]
+
+/-- A number above 1 that is not prime has a prime divisor whose square is at most the number. -/
+theorem Pfactor.small_factor (m : ℕ) (hm : 1 < m) (hp : ¬ m.Prime) :
+    ∃ q, q.Prime ∧ q ∣ m ∧ q * q ≤ m :=
+  ⟨m.minFac, Nat.minFac_prime (by omega), m.minFac_dvd, by
+    have := Nat.minFac_sq_le_self (by omega) hp
+    rwa [pow_two] at this⟩
+
+/-- One turn of the main loop, for a prime `p` that no prime divisor of `m` is below. What is recorded
+times what is left is `m`; the record is empty, or `p` with an exponent of at least 1; every prime divisor
+of what is left divides `m` and is above `p`; and what is left is prime when it is above 1 and below
+`p * p`. -/
+theorem Pfactor.trial_step (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (p m : ℕ) (hp : p.Prime) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → p ≤ q) :
+    ((if 0 < E p m then [(p, E p m)] else []).map fun f : ℕ × ℕ ↦ f.1 ^ f.2).prod * R p m = m ∧
+    (∀ f ∈ (if 0 < E p m then [(p, E p m)] else []), f.1 = p ∧ 1 ≤ f.2) ∧
+    (∀ q, q.Prime → q ∣ R p m → q ∣ m ∧ p < q) ∧
+    (1 < R p m → R p m < p * p → (R p m).Prime) := by
+  obtain ⟨h1, h2, h3⟩ := Pfactor.divide_out R E hR hE p m hp.one_lt hm
+  have hdvd : R p m ∣ m := ⟨p ^ E p m, by rw [mul_comm]; exact h1.symm⟩
+  have hgt : ∀ q, q.Prime → q ∣ R p m → q ∣ m ∧ p < q := by
+    intro q a b
+    refine ⟨b.trans hdvd, lt_of_le_of_ne (hq q a (b.trans hdvd)) ?_⟩
+    rintro rfl
+    exact h2 b
+  refine ⟨?_, ?_, hgt, ?_⟩
+  · split_ifs with h
+    · simpa using h1
+    · simpa [Nat.eq_zero_of_not_pos h] using h1
+  · intro f
+    split_ifs with h
+    · simp only [List.mem_singleton]; rintro rfl; exact ⟨rfl, h⟩
+    · simp
+  · intro h h'
+    by_contra hn
+    obtain ⟨q, a, b, c⟩ := Pfactor.small_factor _ h hn
+    have := (hgt q a b).2
+    nlinarith
+
+/-- Putting one turn before the rest: `X` records nothing but the prime `p`, and `A` records the later
+turns on `r`, whose prime divisors are all above `p`. Then `X` and `A` together multiply, with the rest
+`c`, to `m`, and hold primes in rising order with exponents of at least 1. -/
+theorem Pfactor.trial_join (p m r c : ℕ) (X A : List (ℕ × ℕ)) (hp : p.Prime)
+    (hX : ∀ f ∈ X, f.1 = p ∧ 1 ≤ f.2) (hX' : (X.map Prod.fst).Pairwise (· < ·))
+    (hm : (X.map fun f ↦ f.1 ^ f.2).prod * r = m) (hr : ∀ q, q.Prime → q ∣ r → p < q)
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hc : (A.map fun f ↦ f.1 ^ f.2).prod * c = r) :
+    ((X ++ A).map fun f ↦ f.1 ^ f.2).prod * c = m ∧ (∀ f ∈ X ++ A, f.1.Prime ∧ 1 ≤ f.2) ∧
+    ((X ++ A).map Prod.fst).Pairwise (· < ·) := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [List.map_append, List.prod_append, mul_assoc, hc, hm]
+  · intro f hf
+    rcases List.mem_append.1 hf with h | h
+    · exact ⟨(hX f h).1 ▸ hp, (hX f h).2⟩
+    · exact hA f h
+  · rw [List.map_append, List.pairwise_append]
+    refine ⟨hX', hA', ?_⟩
+    intro x hx y hy
+    obtain ⟨f, hf, rfl⟩ := List.mem_map.1 hx
+    obtain ⟨g, hg, rfl⟩ := List.mem_map.1 hy
+    rw [(hX f hf).1]
+    obtain ⟨a1, a2⟩ := hA g hg
+    refine hr _ a1 ?_
+    rw [← hc]
+    exact ((dvd_pow_self g.1 (by omega)).trans
+      (List.dvd_prod (List.mem_map.2 ⟨g, hg, rfl⟩))).mul_right _
+
+/-- The main loop of `trial_divide` from any point on, by induction on the list. `ps` is what is left of
+the list of primes, in rising order, and `m` is what is left of the number. Every prime divisor of `m` is
+in `ps` or above `B`. Then the factors recorded from here on and the returned rest multiply to `m`, the
+recorded numbers are primes in rising order with exponents of at least 1, and the rest is 1, or it is at
+least the square of every prime in `ps`, every recorded prime is at most `B`, and every prime divisor of
+the rest is above `B`. -/
+theorem Pfactor.trial_from (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
+    (hD : ∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+    (B : ℕ) (ps : List ℕ) (hp : ∀ p ∈ ps, p.Prime ∧ p ≤ B) (hs : ps.Pairwise (· < ·))
+    (m : ℕ) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → q ∈ ps ∨ B < q) :
+    ((D ps m).1.map fun f ↦ f.1 ^ f.2).prod * (D ps m).2 = m ∧
+    (∀ f ∈ (D ps m).1, f.1.Prime ∧ 1 ≤ f.2) ∧ ((D ps m).1.map Prod.fst).Pairwise (· < ·) ∧
+    ((D ps m).2 = 1 ∨ (∀ p ∈ ps, p * p ≤ (D ps m).2) ∧ (∀ f ∈ (D ps m).1, f.1 ≤ B) ∧
+      ∀ q, q.Prime → q ∣ (D ps m).2 → B < q) := by
+  induction ps generalizing m with
+  | nil =>
+    simp only [hD₀]
+    exact ⟨by simp, by simp, by simp,
+      Or.inr ⟨by simp, by simp, fun q h1 h2 => by simpa using hq q h1 h2⟩⟩
+  | cons p ps ih =>
+    obtain ⟨hpp, hpB⟩ := hp p (by simp)
+    obtain ⟨hlt, hs'⟩ := List.pairwise_cons.1 hs
+    have h3 := (Pfactor.divide_out R E hR hE p m hpp.one_lt hm).2.2
+    obtain ⟨h1, hf, hgt, hr⟩ := Pfactor.trial_step R E hR hE p m hpp hm (by
+      intro q a b
+      rcases hq q a b with h | h
+      · rcases List.mem_cons.1 h with rfl | h
+        · exact le_rfl
+        · exact (hlt q h).le
+      · omega)
+    have hf' : ((if 0 < E p m then [(p, E p m)] else []).map Prod.fst).Pairwise (· < ·) := by
+      split_ifs <;> simp
+    rw [hD p ps m]
+    by_cases hlow : R p m < p * p
+    · simp only [hlow, ite_true]
+      obtain ⟨j1, j2, j3⟩ := Pfactor.trial_join p m (R p m) 1 _
+        (if 1 < R p m then [(R p m, 1)] else []) hpp hf hf' h1 (fun q a b => (hgt q a b).2)
+        (by
+          intro f hfm
+          split_ifs at hfm with h
+          · rw [List.mem_singleton.1 hfm]; exact ⟨hr h hlow, le_rfl⟩
+          · simp at hfm)
+        (by split_ifs <;> simp)
+        (by
+          split_ifs with h
+          · simp
+          · simp; omega)
+      exact ⟨j1, j2, j3, Or.inl trivial⟩
+    · simp only [hlow, ite_false]
+      obtain ⟨i1, i2, i3, i4⟩ := ih (fun q hq => hp q (by simp [hq])) hs' (R p m) h3 (by
+        intro q a b
+        obtain ⟨c, d⟩ := hgt q a b
+        rcases hq q a c with h | h
+        · exact Or.inl ((List.mem_cons.1 h).resolve_left (by omega))
+        · exact Or.inr h)
+      obtain ⟨j1, j2, j3⟩ := Pfactor.trial_join p m (R p m) _ _ _ hpp hf hf' h1
+        (fun q a b => (hgt q a b).2) i2 i3 i1
+      refine ⟨j1, j2, j3, i4.imp id ?_⟩
+      rintro ⟨a, b, c⟩
+      refine ⟨?_, ?_, c⟩
+      · intro q hq1
+        rcases List.mem_cons.1 hq1 with rfl | h
+        · cases ps with
+          | nil => rw [hD₀]; exact not_lt.1 hlow
+          | cons r rs =>
+            have h5 := a r (by simp)
+            have h6 := hlt r (by simp)
+            nlinarith
+        · exact a q h
+      · intro f hfm
+        rcases List.mem_append.1 hfm with h | h
+        · rw [(hf f h).1]; exact hpB
+        · exact b f h
+
+/-- There is no prime from 100001 to 100002: a prime above 100000 is at least 100003. -/
+theorem Pfactor.next_prime (q : ℕ) (hq : q.Prime) (h : 100000 < q) : 100003 ≤ q := by
+  by_contra hn
+  have h1 : q = 100001 ∨ q = 100002 := by omega
+  rcases h1 with rfl | rfl <;> norm_num at hq
+
+/-- There is no prime from 99992 to 100000: a prime up to 100000 is at most 99991. -/
+theorem Pfactor.last_prime (q : ℕ) (hq : q.Prime) (h : q ≤ 100000) : q ≤ 99991 := by
+  by_contra hn
+  have h1 : 99992 ≤ q := by omega
+  interval_cases q <;> norm_num at hq
+
+/-- Where the verdict "prime" is a proof in both programs: a number above 1 without a prime divisor up to
+100000 that is below `100003 ^ 2 = 10000600009` is prime. `classify` uses this and does no further test
+there. -/
+theorem Pfactor.small_part (m : ℕ) (hm : 1 < m) (hr : ∀ q, q.Prime → q ∣ m → 100000 < q)
+    (h : m < 100003 ^ 2) : m.Prime := by
+  by_contra hn
+  obtain ⟨q, a, b, c⟩ := Pfactor.small_factor m hm hn
+  have := Pfactor.next_prime q a (hr q a b)
+  nlinarith
+
+/-- The two conditions of `Pfactor.small_part` are needed. `100003 ^ 2` has no prime divisor up to 100000
+and is not prime, so the limit cannot be higher; and 15 is above 1 and below the limit and is not prime,
+so the small prime divisors must be gone. -/
+theorem Pfactor.small_part_sharp :
+    (∀ q, q.Prime → q ∣ 100003 ^ 2 → 100000 < q) ∧ ¬ (100003 ^ 2).Prime ∧
+    (1 < 15 ∧ 15 < 100003 ^ 2 ∧ ¬ Nat.Prime 15) := by
+  refine ⟨fun q hq h => ?_, by norm_num, by norm_num⟩
+  have := (Nat.prime_dvd_prime_iff_eq hq (by norm_num : Nat.Prime 100003)).1 (hq.dvd_of_dvd_pow h)
+  omega
+
+/-- **Trial division is right.** `D` is the loop of the Python function `trial_divide`, over the primes up
+to 100000 in rising order: divide `p` out, record it if it divided at all, and if what is left is below
+`p * p`, record that as a prime (if it is above 1) and stop with the rest 1. For every `n` above 0, the
+recorded powers times the returned rest `c` are `n`; the recorded numbers are primes, in rising order and
+without repetition, with exponents of at least 1; and `c` is 1, or it is above `99991 ^ 2`, all recorded
+primes are at most 100000 and every prime divisor of `c` is above 100000. That the sieves of the two
+programs give exactly the primes up to 100000 is not proved here. `Pfactor.trial_rust` says that the Rust
+loop gives the same. -/
+theorem Pfactor.trial (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
+    (hD : ∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+    (n : ℕ) (hn : 0 < n) (A : List (ℕ × ℕ)) (c : ℕ)
+    (h : D ((List.range 100001).filter Nat.Prime) n = (A, c)) :
+    (A.map fun f ↦ f.1 ^ f.2).prod * c = n ∧
+    (∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) ∧ (A.map Prod.fst).Pairwise (· < ·) ∧
+    (c = 1 ∨ 99991 ^ 2 < c ∧ (∀ f ∈ A, f.1 ≤ 100000) ∧
+      ∀ q, q.Prime → q ∣ c → 100000 < q) := by
+  have hmem : ∀ q, q ∈ (List.range 100001).filter Nat.Prime ↔ q < 100001 ∧ q.Prime := by
+    intro q; simp
+  have key := Pfactor.trial_from R E hR hE D hD₀ hD 100000 ((List.range 100001).filter Nat.Prime)
+    (fun p hp => ⟨((hmem p).1 hp).2, by have := ((hmem p).1 hp).1; omega⟩)
+    (List.pairwise_lt_range.filter _) n hn
+    (fun q hq _ => by
+      by_cases h : q < 100001
+      · exact Or.inl ((hmem q).2 ⟨h, hq⟩)
+      · exact Or.inr (by omega))
+  rw [h] at key
+  obtain ⟨a, b, d, e⟩ := key
+  refine ⟨a, b, d, e.imp id ?_⟩
+  rintro ⟨e1, e2, e3⟩
+  have hp : Nat.Prime 99991 := by norm_num
+  have h1 := e1 99991 ((hmem _).2 ⟨by norm_num, hp⟩)
+  refine ⟨lt_of_le_of_ne (by simpa [pow_two] using h1) ?_, e2, e3⟩
+  intro h2
+  have := e3 99991 hp (by rw [← h2]; exact dvd_pow_self _ (by norm_num))
+  omega
+
+/-- The loop of the Rust function `trial_divide`, `D'`, asks first whether the number is already 1, and
+records what is left only when it is above 1 and below `p * p`. It gives the same factors and the same
+rest as the Python loop `D`, for every list of numbers above 1 and every `m` above 0. -/
+theorem Pfactor.trial_rust (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (D D' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
+    (hD : ∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+    (hD₀' : ∀ m, D' [] m = ([], m))
+    (hD' : ∀ p ps m, D' (p :: ps) m =
+      if m = 1 then ([], 1)
+      else if 1 < R p m ∧ R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D' ps (R p m)).1, (D' ps (R p m)).2))
+    (ps : List ℕ) (hps : ∀ p ∈ ps, 1 < p) (m : ℕ) (hm : 0 < m) : D' ps m = D ps m := by
+  induction ps generalizing m with
+  | nil => rw [hD₀, hD₀']
+  | cons p ps ih =>
+    have hp := hps p (by simp)
+    have h3 := (Pfactor.divide_out R E hR hE p m hp hm).2.2
+    have ih' := ih (fun q hq => hps q (by simp [hq])) (R p m) h3
+    have hone : D' ps 1 = ([], 1) := by cases ps <;> simp [hD₀', hD']
+    have hpp : 1 < p * p := by nlinarith
+    rw [hD, hD']
+    by_cases h1 : m = 1
+    · have hnd : ¬ p ∣ 1 := by rw [Nat.dvd_one]; omega
+      have a : R p 1 = 1 := by rw [hR p 1 hp one_pos]; simp [hnd]
+      have b : E p 1 = 0 := by rw [hE p 1 hp one_pos]; simp [hnd]
+      simp [h1, a, b, hpp]
+    · simp only [h1, ite_false]
+      by_cases h2 : R p m = 1
+      · simp [h2, hpp, hone]
+      · have h4 : 1 < R p m := by omega
+        simp only [h4, true_and, ite_true, ih']
+
+/-- There are functions with all the rules of `Pfactor.trial`, `Pfactor.trial_from` and
+`Pfactor.trial_rust`, so these theorems are about something. `Pfactor.trial_cole` has a run of a real
+size. -/
+theorem Pfactor.trial_exists : ∃ (R E : ℕ → ℕ → ℕ) (D D' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    (∀ m, D [] m = ([], m)) ∧
+    (∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) ∧
+    (∀ m, D' [] m = ([], m)) ∧
+    (∀ p ps m, D' (p :: ps) m =
+      if m = 1 then ([], 1)
+      else if 1 < R p m ∧ R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D' ps (R p m)).1,
+        (D' ps (R p m)).2)) := by
+  obtain ⟨R, E, hR, hE, -⟩ := Pfactor.loops_exist
+  exact ⟨R, E, (fun ps => List.rec (fun m => ([], m)) (fun p _ ih m =>
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (ih (R p m)).1, (ih (R p m)).2)) ps),
+    (fun ps => List.rec (fun m => ([], m)) (fun p _ ih m =>
+      if m = 1 then ([], 1)
+      else if 1 < R p m ∧ R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (ih (R p m)).1, (ih (R p m)).2)) ps),
+    hR, hE, fun _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun _ _ _ => rfl⟩
+
+/-- The condition `0 < n` in `Pfactor.trial` is needed. The rules say nothing about 0, so there are
+functions that meet them and for 0 give no factors and the rest 1, whose product is not 0. In the real
+programs the inner loop would never end on 0, as `Pfactor.zero_hangs` shows, and both return before it. -/
+theorem Pfactor.trial_zero : ∃ (R E : ℕ → ℕ → ℕ) (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    (∀ m, D [] m = ([], m)) ∧
+    (∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) ∧
+    D ((List.range 100001).filter Nat.Prime) 0 = ([], 1) := by
+  obtain ⟨R', E', hR', hE', -⟩ := Pfactor.loops_exist
+  obtain ⟨R, hRe⟩ : ∃ R : ℕ → ℕ → ℕ, R = fun v w => if w = 0 then 1 else R' v w := ⟨_, rfl⟩
+  obtain ⟨E, hEe⟩ : ∃ E : ℕ → ℕ → ℕ, E = fun v w => if w = 0 then 0 else E' v w := ⟨_, rfl⟩
+  have hdiv : ∀ v w : ℕ, 1 < v → 0 < w → v ∣ w → w / v ≠ 0 := by
+    intro v w hv hw h
+    exact (Nat.div_pos (Nat.le_of_dvd hw h) (by omega)).ne'
+  refine ⟨R, E, (fun ps => List.rec (fun m => ([], m)) (fun p _ ih m =>
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (ih (R p m)).1, (ih (R p m)).2)) ps), ?_, ?_, fun _ => rfl, fun _ _ _ => rfl, ?_⟩
+  · intro v w hv hw
+    simp only [hRe, hw.ne', ite_false]
+    rw [hR' v w hv hw]
+    by_cases h : v ∣ w
+    · simp [h, hdiv v w hv hw h]
+    · simp [h]
+  · intro v w hv hw
+    simp only [hEe, hw.ne', ite_false]
+    rw [hE' v w hv hw]
+    by_cases h : v ∣ w
+    · simp [h, hdiv v w hv hw h]
+    · simp [h]
+  · have hl : (List.range 100001).filter Nat.Prime =
+        2 :: ((List.range 99998).map (3 + ·)).filter Nat.Prime := by
+      rw [show 100001 = 3 + 99998 from rfl, List.range_add, List.filter_append,
+        show (List.range 3).filter Nat.Prime = [2] by decide]
+      rfl
+    rw [hl]
+    simp [hRe, hEe]
+
+/-- The list must hold all the primes. With 3 missing, the Python loop over 2 and 5 records 9 as a
+prime. -/
+theorem Pfactor.trial_needs_all : ¬ ∀ (R E : ℕ → ℕ → ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) →
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) →
+    ∀ D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ, (∀ m, D [] m = ([], m)) →
+    (∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) →
+    ∀ f ∈ (D [2, 5] 9).1, f.1.Prime := by
+  intro h
+  obtain ⟨R, E, hR, hE, -⟩ := Pfactor.loops_exist
+  have a := h R E hR hE
+    (fun ps => List.rec (fun m => ([], m)) (fun p _ ih m =>
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (ih (R p m)).1, (ih (R p m)).2)) ps)
+    (fun _ => rfl) (fun _ _ _ => rfl)
+  have r2 : R 2 9 = 9 := by rw [hR 2 9 (by norm_num) (by norm_num)]; norm_num
+  have e2 : E 2 9 = 0 := by rw [hE 2 9 (by norm_num) (by norm_num)]; norm_num
+  have r5 : R 5 9 = 9 := by rw [hR 5 9 (by norm_num) (by norm_num)]; norm_num
+  have e5 : E 5 9 = 0 := by rw [hE 5 9 (by norm_num) (by norm_num)]; norm_num
+  simp only [r2, e2, r5, e5] at a
+  have := a (9, 1) (by simp)
+  norm_num at this
+
+/-- The loop on the README's first example: it records `2 ^ 3`, `3 ^ 2` and `5`, and the rest is 1. -/
+theorem Pfactor.trial_360 (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ)
+    (hD : ∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) :
+    D ((List.range 100001).filter Nat.Prime) 360 = ([(2, 3), (3, 2), (5, 1)], 1) := by
+  have hl : ∃ l, (List.range 100001).filter Nat.Prime = 2 :: 3 :: l := by
+    refine ⟨((List.range 99997).map (4 + ·)).filter Nat.Prime, ?_⟩
+    rw [show 100001 = 4 + 99997 from rfl, List.range_add, List.filter_append]
+    rw [show (List.range 4).filter Nat.Prime = [2, 3] by decide]
+    rfl
+  obtain ⟨l, hl⟩ := hl
+  have r2 : R 2 360 = 45 := by
+    rw [hR, hR, hR, hR] <;> norm_num
+  have e2 : E 2 360 = 3 := by
+    rw [hE, hE, hE, hE] <;> norm_num
+  have r3 : R 3 45 = 5 := by
+    rw [hR, hR, hR] <;> norm_num
+  have e3 : E 3 45 = 2 := by
+    rw [hE, hE, hE] <;> norm_num
+  rw [hl, hD, r2, e2, hD, r3, e3]
+  norm_num
+
+/-- One prime part taken off. `F` is the list of factors so far, `v` the part that `classify` accepts and
+`X` the other parts in the list. All parts are above 1, have no prime divisor up to 100000, and no
+recorded number divides one. `v` is accepted when it is below `100003 ^ 2` or passes the test `T`. The
+program divides `v` out of every other part, drops the parts that became 1, and records `v` with 1 plus
+the number of divisions. Then the product of all is unchanged, no number is recorded twice, `v` is prime
+or is at least `100003 ^ 2` and passed `T`, and the parts that remain keep the three properties. -/
+theorem Pfactor.take (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (F : List (ℕ × ℕ)) (v : ℕ) (X : List ℕ) (hF : (F.map Prod.fst).Nodup)
+    (hX : ∀ x ∈ v :: X, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ F, ¬ f.1 ∣ x)
+    (hv : v < 100003 ^ 2 ∨ T v) :
+    ((F ++ [(v, 1 + (X.map (E v)).sum)]).map fun f ↦ f.1 ^ f.2).prod *
+      ((X.map (R v)).filter (· ≠ 1)).prod = (F.map fun f ↦ f.1 ^ f.2).prod * (v * X.prod) ∧
+    ((F ++ [(v, 1 + (X.map (E v)).sum)]).map Prod.fst).Nodup ∧
+    (v.Prime ∨ 100003 ^ 2 ≤ v ∧ T v) ∧
+    ∀ y ∈ (X.map (R v)).filter (· ≠ 1), 1 < y ∧ (∀ q, q.Prime → q ∣ y → 100000 < q) ∧
+      ∀ f ∈ F ++ [(v, 1 + (X.map (E v)).sum)], ¬ f.1 ∣ y := by
+  obtain ⟨v1, v2, v3⟩ := hX v (by simp)
+  have hX' : ∀ x ∈ X, 0 < x := fun x hx => by have := (hX x (by simp [hx])).1; omega
+  have hprod : ∀ X : List ℕ, (∀ x ∈ X, 0 < x) →
+      v ^ (X.map (E v)).sum * ((X.map (R v)).filter (· ≠ 1)).prod = X.prod := by
+    intro X hX
+    induction X with
+    | nil => simp
+    | cons x X ih =>
+      have a := (Pfactor.divide_out R E hR hE v x v1 (hX x (by simp))).1
+      have b := ih fun y hy => hX y (by simp [hy])
+      have c : (((x :: X).map (R v)).filter (· ≠ 1)).prod
+          = R v x * ((X.map (R v)).filter (· ≠ 1)).prod := by
+        by_cases h : R v x = 1 <;> simp [h]
+      rw [c, List.map_cons, List.sum_cons, List.prod_cons, pow_add, ← b]
+      nth_rw 3 [← a]
+      ring
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [List.map_append, List.prod_append, ← hprod X hX']
+    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, pow_add, pow_one]
+    ring
+  · rw [List.map_append, List.nodup_append]
+    refine ⟨hF, by simp, ?_⟩
+    intro a ha b hb
+    obtain ⟨f, hf, rfl⟩ := List.mem_map.1 ha
+    simp only [List.map_cons, List.map_nil, List.mem_singleton] at hb
+    subst hb
+    intro h
+    exact v3 f hf (h ▸ dvd_rfl)
+  · by_cases h : v < 100003 ^ 2
+    · exact Or.inl (Pfactor.small_part v v1 v2 h)
+    · exact Or.inr ⟨not_lt.1 h, hv.resolve_left h⟩
+  · intro y hy
+    obtain ⟨hy1, hy2⟩ := List.mem_filter.1 hy
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy1
+    obtain ⟨a, b, c⟩ := Pfactor.divide_out R E hR hE v x v1 (hX' x hx)
+    obtain ⟨-, x2, x3⟩ := hX x (by simp [hx])
+    have hd : R v x ∣ x := ⟨v ^ E v x, by rw [mul_comm]; exact a.symm⟩
+    have hy3 : R v x ≠ 1 := by simpa using hy2
+    refine ⟨by omega, fun q hq h => x2 q hq (h.trans hd), ?_⟩
+    intro f hf
+    rcases List.mem_append.1 hf with h | h
+    · exact fun h' => x3 f h (h'.trans hd)
+    · simp only [List.mem_singleton] at h
+      subst h
+      exact b
+
+/-- The first loop of `factorize`, after any number `t` of steps. `A` and `c` are the factors and the rest
+from trial division. `F t` is the list of factors, `W t` the waiting parts with the next one first (the
+programs keep them the other way round and take the last), and `K t` the parked parts. In each step the
+next part `v` is accepted and divided out of the others, or it is split into two numbers above 1, or it is
+parked. Then the product of everything is unchanged, no number is recorded twice, each recorded number has
+an exponent of at least 1 and is prime or is at least `100003 ^ 2`, passed `T` and has no prime divisor up
+to 100000; and all parts are above 1 and have no prime divisor up to 100000, and no recorded number
+divides a waiting part. -/
+theorem Pfactor.first_loop (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2)
+    (hA' : (A.map Prod.fst).Nodup) (hc₀ : 0 < c)
+    (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
+    (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+    (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v])))
+    (t : ℕ) (ht : t ≤ N) :
+    ((F t).map fun f ↦ f.1 ^ f.2).prod * ((W t).prod * (K t).prod) =
+      (A.map fun f ↦ f.1 ^ f.2).prod * c ∧
+    ((F t).map Prod.fst).Nodup ∧ (∀ f ∈ F t, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
+      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    (∀ x ∈ W t, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ F t, ¬ f.1 ∣ x) ∧
+    ∀ x ∈ K t, 1 < x ∧ ∀ q, q.Prime → q ∣ x → 100000 < q := by
+  induction t with
+  | zero =>
+    obtain ⟨a, b, d⟩ := h₀
+    rw [a, b, d]
+    refine ⟨?_, hA', fun f hf => ⟨(hA f hf).2, Or.inl (hA f hf).1⟩, ?_, by simp⟩
+    · split_ifs with h
+      · simp
+      · have : c = 1 := by omega
+        simp [this]
+    · intro x hx
+      split_ifs at hx with h
+      · simp only [List.mem_singleton] at hx
+        subst hx
+        obtain ⟨c1, c2⟩ := hc.resolve_left (by omega)
+        refine ⟨h, c2, fun f hf hd => ?_⟩
+        have := c2 f.1 (hA f hf).1 hd
+        have := c1 f hf
+        omega
+      · simp at hx
+  | succ t ih =>
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (by omega)
+    obtain ⟨v, rest, hW, h⟩ := hs t (by omega)
+    rw [hW] at i1 i4
+    rw [List.prod_cons] at i1
+    rcases h with ⟨ha, hF, hW', hK⟩ | ⟨-, hF, ⟨a, b, a1, b1, hab, hW', hK⟩ | ⟨hW', hK⟩⟩
+    · obtain ⟨t1, t2, t3, t4⟩ := Pfactor.take T R E hR hE (F t) v rest i2 i4 ha
+      rw [hF, hW', hK]
+      refine ⟨?_, t2, ?_, t4, i5⟩
+      · rw [← mul_assoc, t1, ← i1]; ring
+      · intro f hf
+        rcases List.mem_append.1 hf with h | h
+        · exact i3 f h
+        · simp only [List.mem_singleton] at h
+          subst h
+          exact ⟨by simp, t3.imp id fun h => ⟨h.1, h.2, (i4 v (by simp)).2.1⟩⟩
+    · rw [hF, hW', hK]
+      obtain ⟨-, v2, v3⟩ := i4 v (by simp)
+      refine ⟨?_, i2, i3, ?_, i5⟩
+      · rw [List.prod_cons, List.prod_cons, ← i1, ← hab]; ring
+      · intro x hx
+        simp only [List.mem_cons] at hx
+        have hd : x = a ∨ x = b → 1 < x ∧ x ∣ v := by
+          rintro (rfl | rfl)
+          · exact ⟨a1, hab ▸ dvd_mul_right _ _⟩
+          · exact ⟨b1, hab ▸ dvd_mul_left _ _⟩
+        rcases hx with h | h | h
+        · obtain ⟨h1, h2⟩ := hd (Or.inl h)
+          exact ⟨h1, fun q hq h => v2 q hq (h.trans h2), fun f hf h => v3 f hf (h.trans h2)⟩
+        · obtain ⟨h1, h2⟩ := hd (Or.inr h)
+          exact ⟨h1, fun q hq h => v2 q hq (h.trans h2), fun f hf h => v3 f hf (h.trans h2)⟩
+        · exact i4 x (by simp [h])
+    · rw [hF, hW', hK]
+      refine ⟨?_, i2, i3, fun x hx => i4 x (by simp [hx]), ?_⟩
+      · rw [List.prod_append, ← i1, List.prod_singleton]; ring
+      · intro x hx
+        rcases List.mem_append.1 hx with h | h
+        · exact i5 x h
+        · simp only [List.mem_singleton] at h
+          subst h
+          exact ⟨(i4 x (by simp)).1, (i4 x (by simp)).2.1⟩
+
+/-- The first loop ends: from a rest `c` it makes at most twice as many steps as `c` has prime factors,
+each counted as often as it occurs. This holds for every test `T` and however the parts are split. Take
+for each waiting part twice the number of its prime factors less 1: the sum falls by at least 1 in every
+step. -/
+theorem Pfactor.steps (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (c N : ℕ) (W : ℕ → List ℕ) (h₀ : W 0 = if 1 < c then [c] else [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest) ∨
+            W (t + 1) = rest))) :
+    N ≤ 2 * c.primeFactorsList.length := by
+  -- the measure: twice the number of prime factors of each part, less one
+  have hlen : ∀ a b : ℕ, 0 < a → 0 < b →
+      (a * b).primeFactorsList.length = a.primeFactorsList.length + b.primeFactorsList.length := by
+    intro a b ha hb
+    rw [(Nat.perm_primeFactorsList_mul (by omega) (by omega)).length_eq, List.length_append]
+  have hpos : ∀ a : ℕ, 1 < a → 1 ≤ a.primeFactorsList.length := by
+    intro a ha
+    have := List.length_pos_of_mem ((Nat.mem_primeFactorsList (by omega)).2
+      ⟨Nat.minFac_prime (by omega : a ≠ 1), a.minFac_dvd⟩)
+    omega
+  have key : ∀ t ≤ N, (∀ x ∈ W t, 1 < x) ∧
+      t + ((W t).map fun x ↦ 2 * x.primeFactorsList.length - 1).sum
+        ≤ 2 * c.primeFactorsList.length := by
+    intro t ht
+    induction t with
+    | zero =>
+      rw [h₀]
+      split_ifs with h
+      · simpa using h
+      · simp
+    | succ t ih =>
+      obtain ⟨i1, i2⟩ := ih (by omega)
+      obtain ⟨v, rest, hW, h⟩ := hs t (by omega)
+      rw [hW] at i1 i2
+      have hv := i1 v (by simp)
+      have hv' := hpos v hv
+      simp only [List.map_cons, List.sum_cons] at i2
+      rcases h with ⟨-, hW'⟩ | ⟨-, ⟨a, b, a1, b1, hab, hW'⟩ | hW'⟩
+      · have hr : ∀ X : List ℕ, (∀ x ∈ X, 1 < x) → (∀ y ∈ (X.map (R v)).filter (· ≠ 1), 1 < y) ∧
+            (((X.map (R v)).filter (· ≠ 1)).map fun x ↦ 2 * x.primeFactorsList.length - 1).sum
+              ≤ (X.map fun x ↦ 2 * x.primeFactorsList.length - 1).sum := by
+          intro X hX
+          induction X with
+          | nil => simp
+          | cons x X ih =>
+            obtain ⟨j1, j2⟩ := ih fun y hy => hX y (by simp [hy])
+            have hx := hX x (by simp)
+            obtain ⟨d1, -, d3⟩ := Pfactor.divide_out R E hR hE v x hv (by omega)
+            have d4 := hlen (v ^ E v x) (R v x) (by positivity) d3
+            rw [d1] at d4
+            by_cases h : R v x = 1
+            · simp only [List.map_cons, h, ne_eq, not_true_eq_false, decide_false,
+                Bool.false_eq_true, not_false_eq_true, List.filter_cons_of_neg, List.sum_cons]
+              exact ⟨j1, by simp only [ne_eq] at j2; omega⟩
+            · simp only [List.map_cons, ne_eq, h, not_false_eq_true, decide_true,
+                List.filter_cons_of_pos, List.sum_cons, List.mem_cons, forall_eq_or_imp]
+              exact ⟨⟨by omega, j1⟩, by simp only [ne_eq] at j2; omega⟩
+        obtain ⟨j1, j2⟩ := hr rest fun x hx => i1 x (by simp [hx])
+        rw [hW']
+        exact ⟨j1, by omega⟩
+      · rw [hW']
+        have e := hlen a b (by omega) (by omega)
+        rw [hab] at e
+        have := hpos a a1
+        have := hpos b b1
+        refine ⟨?_, by simp only [List.map_cons, List.sum_cons]; omega⟩
+        intro x hx
+        simp only [List.mem_cons] at hx
+        rcases hx with rfl | rfl | h
+        · exact a1
+        · exact b1
+        · exact i1 x (by simp [h])
+      · rw [hW']
+        exact ⟨fun x hx => i1 x (by simp [hx]), by omega⟩
+  have := (key N le_rfl).2
+  omega
+
+/-- The first half of `_settle`: each recorded number in turn is divided out of all the parked parts, and
+its exponent grows by the number of divisions. `G i` and `H i` are the factors and the parked parts after
+`i` numbers. The product is unchanged, the recorded numbers stay the same, the exponents stay at least 1,
+every part divides one of the parts at the start, and none of the first `i` recorded numbers divides a
+part. -/
+theorem Pfactor.settle_divide (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (F : List (ℕ × ℕ)) (X : List ℕ) (hF : ∀ f ∈ F, 1 < f.1 ∧ 1 ≤ f.2) (hX : ∀ x ∈ X, 0 < x)
+    (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (h₀ : G 0 = F ∧ H 0 = X)
+    (hg : ∀ i < F.length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p))
+    (i : ℕ) (hi : i ≤ F.length) :
+    ((G i).map fun f ↦ f.1 ^ f.2).prod * (H i).prod =
+      (F.map fun f ↦ f.1 ^ f.2).prod * X.prod ∧
+    (G i).map Prod.fst = F.map Prod.fst ∧ (∀ f ∈ G i, 1 ≤ f.2) ∧
+    ∀ y ∈ H i, 0 < y ∧ (∃ x ∈ X, y ∣ x) ∧ ∀ p ∈ (F.map Prod.fst).take i, ¬ p ∣ y := by
+  have hprod : ∀ p, 1 < p → ∀ X : List ℕ, (∀ x ∈ X, 0 < x) →
+      p ^ (X.map (E p)).sum * (X.map (R p)).prod = X.prod := by
+    intro p hp X hX
+    induction X with
+    | nil => simp
+    | cons x X ih =>
+      have a := (Pfactor.divide_out R E hR hE p x hp (hX x (by simp))).1
+      have b := ih fun y hy => hX y (by simp [hy])
+      rw [List.map_cons, List.map_cons, List.sum_cons, List.prod_cons, List.prod_cons, pow_add, ← b]
+      nth_rw 3 [← a]
+      ring
+  induction i with
+  | zero =>
+    obtain ⟨a, b⟩ := h₀
+    rw [a, b]
+    exact ⟨rfl, rfl, fun f hf => (hF f hf).2, fun y hy => ⟨hX y hy, ⟨y, hy, dvd_rfl⟩, by simp⟩⟩
+  | succ i ih =>
+    obtain ⟨i1, i2, i3, i4⟩ := ih (by omega)
+    obtain ⟨l, p, e, r, h1, h2, h3, h4⟩ := hg i (by omega)
+    rw [h1] at i1 i2 i3
+    have hmem : p ∈ F.map Prod.fst := by rw [← i2]; simp
+    have hp : 1 < p := by
+      obtain ⟨f, hf, rfl⟩ := List.mem_map.1 hmem
+      exact (hF f hf).1
+    have hpos : ∀ x ∈ H i, 0 < x := fun x hx => (i4 x hx).1
+    rw [h3, h4]
+    refine ⟨?_, by rw [← i2]; simp, ?_, ?_⟩
+    · rw [← i1, ← hprod p hp (H i) hpos]
+      simp only [List.map_append, List.map_cons, List.prod_append, List.prod_cons, pow_add]
+      ring
+    · intro f hf
+      simp only [List.mem_append, List.mem_cons] at hf
+      rcases hf with h | h | h
+      · exact i3 f (by simp [h])
+      · have := i3 (p, e) (by simp)
+        subst h
+        simp only at this ⊢
+        omega
+      · exact i3 f (by simp [h])
+    · intro y hy
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+      obtain ⟨a, b, c⟩ := Pfactor.divide_out R E hR hE p x hp (hpos x hx)
+      obtain ⟨-, ⟨z, hz, hz'⟩, j⟩ := i4 x hx
+      have hd : R p x ∣ x := ⟨p ^ E p x, by rw [mul_comm]; exact a.symm⟩
+      refine ⟨c, ⟨z, hz, hd.trans hz'⟩, ?_⟩
+      intro q hq
+      have h5 : (F.map Prod.fst).take (i + 1) = (F.map Prod.fst).take i ++ [p] := by
+        rw [← i2]
+        simp only [List.map_append, List.map_cons]
+        have : (l.map Prod.fst).length = i := by simpa using h2
+        rw [← this, List.take_left, List.take_append, List.take_of_length_le (by omega)]
+        simp
+      rw [h5] at hq
+      rcases List.mem_append.1 hq with h | h
+      · exact fun h' => j q h (h'.trans hd)
+      · simp only [List.mem_singleton] at h
+        subst h
+        exact b
+
+/-- The second half of `_settle`, after any number `t` of steps: as long as `classify` accepts a parked
+part, the first such part `v` is taken off and divided out of the other parked parts. `B t` is the list of
+factors and `C t` the list of parked parts. The product is unchanged, no number is recorded twice, each
+new number is prime or is at least `100003 ^ 2`, passed `T` and has no prime divisor up to 100000, and no
+recorded number divides a parked part. -/
+theorem Pfactor.settle_last (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (M : ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ) (hB : ((B 0).map Prod.fst).Nodup)
+    (hC : ∀ x ∈ C 0, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B 0, ¬ f.1 ∣ x)
+    (hs : ∀ t < M, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
+    (t : ℕ) (ht : t ≤ M) :
+    ((B t).map fun f ↦ f.1 ^ f.2).prod * (C t).prod =
+      ((B 0).map fun f ↦ f.1 ^ f.2).prod * (C 0).prod ∧
+    ((B t).map Prod.fst).Nodup ∧
+    (∀ f ∈ B t, f ∈ B 0 ∨ 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
+      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    ∀ x ∈ C t, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B t, ¬ f.1 ∣ x := by
+  induction t with
+  | zero => exact ⟨rfl, hB, fun f hf => Or.inl hf, hC⟩
+  | succ t ih =>
+    obtain ⟨i1, i2, i3, i4⟩ := ih (by omega)
+    obtain ⟨l, v, r, h1, -, h2, h3, h4⟩ := hs t (by omega)
+    rw [h1] at i1 i4
+    obtain ⟨t1, t2, t3, t4⟩ := Pfactor.take T R E hR hE (B t) v (l ++ r) i2
+      (fun x hx => i4 x (by
+        simp only [List.mem_cons, List.mem_append] at hx ⊢
+        tauto)) h2
+    rw [h3, h4]
+    refine ⟨?_, t2, ?_, t4⟩
+    · rw [t1, ← i1]
+      simp only [List.prod_append, List.prod_cons]
+      ring
+    · intro f hf
+      rcases List.mem_append.1 hf with h | h
+      · exact i3 f h
+      · simp only [List.mem_singleton] at h
+        subst h
+        exact Or.inr ⟨by simp, t3.imp id fun h => ⟨h.1, h.2, (i4 v (by simp)).2.1⟩⟩
+
+/-- When different primes `f.1` with exponents `f.2` stand in a list, and none of them divides `u`, then
+the exponent of each one is how often it divides the product of all the powers times `u`. -/
+theorem Pfactor.exponent (O : List (ℕ × ℕ)) (u : ℕ) (hO : ∀ f ∈ O, f.1.Prime)
+    (hO' : (O.map Prod.fst).Nodup) (hu : 0 < u) (hu' : ∀ f ∈ O, ¬ f.1 ∣ u) :
+    ∀ f ∈ O, f.2 = ((O.map fun f ↦ f.1 ^ f.2).prod * u).factorization f.1 := by
+  induction O generalizing u with
+  | nil => simp
+  | cons g O ih =>
+    have hg := hO g (by simp)
+    obtain ⟨n1, n2⟩ := List.nodup_cons.1 (by simpa using hO' : (g.1 :: O.map Prod.fst).Nodup)
+    have hu2 : 0 < g.1 ^ g.2 * u := Nat.mul_pos (pow_pos hg.pos _) hu
+    have hne : ∀ f ∈ O, f.1 ≠ g.1 := fun f hf h => n1 (h ▸ List.mem_map.2 ⟨f, hf, rfl⟩)
+    have key := ih (g.1 ^ g.2 * u) (fun f hf => hO f (by simp [hf])) n2 hu2 (by
+      intro f hf hd
+      have hf' := hO f (by simp [hf])
+      rcases hf'.dvd_mul.1 hd with h | h
+      · exact hne f hf ((Nat.prime_dvd_prime_iff_eq hf' hg).1 (hf'.dvd_of_dvd_pow h))
+      · exact hu' f (by simp [hf]) h)
+    have hswap : (((g :: O).map fun f ↦ f.1 ^ f.2).prod * u)
+        = (O.map fun f ↦ f.1 ^ f.2).prod * (g.1 ^ g.2 * u) := by
+      simp only [List.map_cons, List.prod_cons]; ring
+    intro f hf
+    rw [hswap]
+    rcases List.mem_cons.1 hf with rfl | h
+    · have hP : ¬ f.1 ∣ (O.map fun f ↦ f.1 ^ f.2).prod := by
+        intro h
+        obtain ⟨y, hy, hd⟩ := (Prime.dvd_prod_iff hg.prime).1 h
+        obtain ⟨k, hk, rfl⟩ := List.mem_map.1 hy
+        exact hne k hk ((Nat.prime_dvd_prime_iff_eq hg (hO k (by simp [hk]))).1
+          (hg.dvd_of_dvd_pow hd)).symm
+      have hP0 : (O.map fun f ↦ f.1 ^ f.2).prod ≠ 0 := by rintro h; exact hP (h ▸ dvd_zero _)
+      rw [Nat.factorization_mul hP0 (by omega), Nat.factorization_mul (pow_pos hg.pos _).ne' (by omega)]
+      simp [Nat.factorization_eq_zero_of_not_dvd hP,
+        Nat.factorization_eq_zero_of_not_dvd (hu' f (by simp)), hg.factorization_self]
+    · exact key f h
+
+/-- **The answer is right, whichever way the parts are split. "Prime" is proved only below 100,003², which
+is `100003 ^ 2` here; from there on, a printed number has passed the strong Baillie-PSW test and has no
+prime divisor up to 100,000.** `A` and `c` are the factors and the rest from trial division, with the
+properties that `Pfactor.trial` proves. Then `F`, `W` and `K` run through the first loop of `factorize` as
+in `Pfactor.first_loop`, until no part waits; `G`, `H`, `B` and `C` run through the function that settles
+the parked parts (`_settle` in Python, `settle` in Rust), until no parked part is accepted; `O` is the
+list of factors sorted by the number, and `U` the unfactored parts. `T` stands for the strong Baillie-PSW
+test, which both programs use from `100003 ^ 2` on; nothing is assumed about it. Then: the powers in `O`
+times the parts in `U` are `n`. The numbers in `O` rise, without repetition, with exponents of at least 1.
+Each of them is prime, or it is at least `100003 ^ 2`, passed `T` and has no prime divisor up to 100000.
+That the second kind is prime too is not proved. If all numbers in `O` are prime, each exponent is exactly
+how often the prime divides `n`, in an unfinished answer as well. If `T` passes every prime from
+`100003 ^ 2` on, which `Pfactor.primes_pass` shows for the test as it is written there, no part in `U` is
+prime. And each part in `U` is at least `100003 ^ 2`, failed `T`, has no prime divisor up to 100000, and
+no number in `O` divides it. -/
+theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (n c : ℕ) (A : List (ℕ × ℕ)) (hn : (A.map fun f ↦ f.1 ^ f.2).prod * c = n)
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
+    (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+    (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v])))
+    (hN : W N = [])
+    (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (hg₀ : G 0 = F N ∧ H 0 = K N)
+    (hg : ∀ i < (F N).length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p))
+    (M : ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
+    (hb₀ : B 0 = G (F N).length ∧ C 0 = (H (F N).length).filter (· ≠ 1))
+    (hb : ∀ t < M, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
+    (hM : ∀ x ∈ C M, ¬ (x < 100003 ^ 2 ∨ T x))
+    (O : List (ℕ × ℕ)) (U : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
+    (hU : U.Perm (C M)) :
+    (O.map fun f ↦ f.1 ^ f.2).prod * U.prod = n ∧
+    (O.map Prod.fst).Pairwise (· < ·) ∧
+    (∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
+      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    ((∀ f ∈ O, f.1.Prime) → ∀ f ∈ O, f.2 = n.factorization f.1) ∧
+    ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ U, ¬ u.Prime) ∧
+    ∀ u ∈ U, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
+      ∀ f ∈ O, ¬ f.1 ∣ u := by
+  have hc₀ : 0 < c := by
+    refine Nat.pos_of_ne_zero ?_
+    rintro rfl
+    rcases hc with h | ⟨-, h⟩
+    · omega
+    · have := h 2 Nat.prime_two (dvd_zero 2)
+      omega
+  have hn₀ : 0 < n := by
+    rw [← hn]
+    refine Nat.mul_pos (Nat.pos_of_ne_zero fun h => ?_) hc₀
+    obtain ⟨f, hf, hf'⟩ := List.mem_map.1 (List.prod_eq_zero_iff.1 h)
+    exact (pow_pos (hA f hf).1.pos _).ne' hf'
+  obtain ⟨a1, a2, a3, -, a5⟩ := Pfactor.first_loop T R E hR hE c A hA
+    (hA'.imp fun h => h.ne) hc₀ hc N F W K h₀ hs N le_rfl
+  rw [hN, List.prod_nil, one_mul, hn] at a1
+  have a6 : ∀ f ∈ F N, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
+    ⟨(a3 f hf).2.elim (fun h => h.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1, (a3 f hf).1⟩
+  obtain ⟨b1, b2, b3, b4⟩ := Pfactor.settle_divide R E hR hE (F N) (K N) a6
+    (fun x hx => by have := (a5 x hx).1; omega) G H hg₀ hg (F N).length le_rfl
+  rw [List.take_of_length_le (by simp)] at b4
+  rw [← hb₀.1] at b1 b2 b3
+  have hfil : ∀ X : List ℕ, (X.filter (· ≠ 1)).prod = X.prod := by
+    intro X
+    induction X with
+    | nil => rfl
+    | cons x X ih => by_cases h : x = 1 <;> simp_all
+  have c0 : ∀ x ∈ C 0, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B 0, ¬ f.1 ∣ x := by
+    intro x hx
+    rw [hb₀.2] at hx
+    obtain ⟨h1, h2⟩ := List.mem_filter.1 hx
+    obtain ⟨h3, ⟨z, hz, hz'⟩, h4⟩ := b4 x h1
+    have h5 : x ≠ 1 := by simpa using h2
+    refine ⟨by omega, fun q hq h => (a5 z hz).2 q hq (h.trans hz'), fun f hf => h4 f.1 ?_⟩
+    rw [← b2]
+    exact List.mem_map.2 ⟨f, hf, rfl⟩
+  obtain ⟨d1, d2, d3, d4⟩ := Pfactor.settle_last T R E hR hE M B C (b2 ▸ a2) c0 hb M le_rfl
+  have d1' : ((B 0).map fun f ↦ f.1 ^ f.2).prod * (C 0).prod = n := by
+    rw [hb₀.2, hfil, b1, a1]
+  have e1 : (O.map fun f ↦ f.1 ^ f.2).prod * U.prod = n := by
+    rw [(hO.1.map _).prod_eq, hU.prod_eq, d1, d1']
+  have e2 : (O.map Prod.fst).Nodup := (hO.1.map _).nodup_iff.2 d2
+  have e4 : ∀ u ∈ U, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
+      ∀ f ∈ O, ¬ f.1 ∣ u := by
+    intro u hu
+    have h := hU.mem_iff.1 hu
+    have h1 := not_or.1 (hM u h)
+    exact ⟨not_lt.1 h1.1, h1.2, (d4 u h).2.1, fun f hf => (d4 u h).2.2 f (hO.1.mem_iff.1 hf)⟩
+  refine ⟨e1, ?_, ?_, ?_, fun h u hu hp => (e4 u hu).2.1 (h u hp (e4 u hu).1), e4⟩
+  · exact (hO.2.and e2).imp fun h => lt_of_le_of_ne h.1 h.2
+  · intro f hf
+    rcases d3 f (hO.1.mem_iff.1 hf) with h | h
+    · refine ⟨b3 f h, ?_⟩
+      have : f.1 ∈ (F N).map Prod.fst := by rw [← b2]; exact List.mem_map.2 ⟨f, h, rfl⟩
+      obtain ⟨g, hg1, hg2⟩ := List.mem_map.1 this
+      rw [← hg2]
+      exact (a3 g hg1).2
+    · exact h
+  · intro hp
+    rw [← e1]
+    have hU0 : 0 < U.prod := Nat.pos_of_ne_zero (by rintro h; rw [h] at e1; omega)
+    refine Pfactor.exponent O U.prod hp e2 hU0 ?_
+    intro f hf hd
+    obtain ⟨u, hu, h⟩ := (Prime.dvd_prod_iff (hp f hf).prime).1 hd
+    exact (e4 u hu).2.2.2 f hf h
+
+/-- A run that meets every condition of `Pfactor.factorize`, with parts that are parked. The number is the
+product of 100003 twice, 100019, 1000003, 100043 and 100049. The first loop makes seven steps and parks
+two parts. Settling divides 100003 out of one of them, which leaves the prime 100019, and that is
+recorded. The other, `100043 * 100049`, stays unfactored. The test in this run is the exact one, "is
+prime". -/
+theorem Pfactor.run_parked : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+      (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
+      (O : List (ℕ × ℕ)) (U : List ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    (∀ q, q.Prime → q ∣ 10011734565755239414602765980891 → 100000 < q) ∧ (∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) ∧
+    (F 0 = [] ∧ W 0 = (if 1 < 10011734565755239414602765980891 then [10011734565755239414602765980891] else []) ∧ K 0 = []) ∧
+    (∀ t < 7, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v]))) ∧
+    W 7 = [] ∧ (G 0 = F 7 ∧ H 0 = K 7) ∧
+    (∀ i < (F 7).length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p)) ∧
+    (B 0 = G (F 7).length ∧ C 0 = (H (F 7).length).filter (· ≠ 1)) ∧
+    (∀ t < 1, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
+    (∀ x ∈ C 1, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+    (O.Perm (B 1) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C 1) ∧
+    O = [(100003, 2), (100019, 1), (1000003, 1)] ∧ U = [10009202107] := by
+  have p1 : Nat.Prime 100003 := by norm_num
+  have p2 : Nat.Prime 100019 := by norm_num
+  have p3 : Nat.Prime 1000003 := by norm_num
+  have p4 : Nat.Prime 100043 := by norm_num
+  have p5 : Nat.Prime 100049 := by norm_num
+  have hn : 10011734565755239414602765980891 = 100003 * 100019 * (100043 * 100049 * (100003 * 1000003)) := by norm_num
+  have n1 : ¬ (10011734565755239414602765980891 < 100003 ^ 2 ∨ Nat.Prime 10011734565755239414602765980891) := by norm_num
+  have n2 : ¬ (10002200057 < 100003 ^ 2 ∨ Nat.Prime 10002200057) := by norm_num
+  have n3 : ¬ (1000953241157035918963 < 100003 ^ 2 ∨ Nat.Prime 1000953241157035918963) := by norm_num
+  have n4 : ¬ (10009202107 < 100003 ^ 2 ∨ Nat.Prime 10009202107) := by norm_num
+  have n5 : ¬ (100003300009 < 100003 ^ 2 ∨ Nat.Prime 100003300009) := by norm_num
+  obtain ⟨R, E, hR, hE, -⟩ := Pfactor.loops_exist
+  have r1 : R 100003 1000003 = 1000003 := by rw [hR] <;> norm_num
+  have e1 : E 100003 1000003 = 0 := by rw [hE] <;> norm_num
+  have r2 : R 100003 10002200057 = 100019 := by rw [hR, hR] <;> norm_num
+  have e2 : E 100003 10002200057 = 1 := by rw [hE, hE] <;> norm_num
+  have r3 : R 100003 10009202107 = 10009202107 := by rw [hR] <;> norm_num
+  have e3 : E 100003 10009202107 = 0 := by rw [hE] <;> norm_num
+  have r4 : R 1000003 100019 = 100019 := by rw [hR] <;> norm_num
+  have e4 : E 1000003 100019 = 0 := by rw [hE] <;> norm_num
+  have r5 : R 1000003 10009202107 = 10009202107 := by rw [hR] <;> norm_num
+  have e5 : E 1000003 10009202107 = 0 := by rw [hE] <;> norm_num
+  have r6 : R 100019 10009202107 = 10009202107 := by rw [hR] <;> norm_num
+  have e6 : E 100019 10009202107 = 0 := by rw [hE] <;> norm_num
+  refine ⟨Nat.Prime, R, E,
+    fun t => [[], [], [], [], [], [], [(100003, 1)], [(100003, 1), (1000003, 1)]].getD t [],
+    fun t => [[10011734565755239414602765980891], [10002200057, 1000953241157035918963], [1000953241157035918963], [10009202107, 100003300009], [100003300009], [100003, 1000003], [1000003], []].getD t [],
+    fun t => [[], [], [10002200057], [10002200057], [10002200057, 10009202107], [10002200057, 10009202107], [10002200057, 10009202107], [10002200057, 10009202107]].getD t [],
+    fun t => [[(100003, 1), (1000003, 1)], [(100003, 2), (1000003, 1)], [(100003, 2), (1000003, 1)]].getD t [],
+    fun t => [[10002200057, 10009202107], [100019, 10009202107], [100019, 10009202107]].getD t [],
+    fun t => [[(100003, 2), (1000003, 1)], [(100003, 2), (1000003, 1), (100019, 1)]].getD t [],
+    fun t => [[100019, 10009202107], [10009202107]].getD t [],
+    _, _, hR, hE, ?_, fun _ h _ => h, ⟨rfl, by norm_num, rfl⟩, ?_, rfl, ⟨rfl, rfl⟩, ?_, ⟨rfl, by simp⟩,
+    ?_, ?_, ⟨?_, ?_⟩, List.Perm.refl _, rfl, rfl⟩
+  · intro x hx hd
+    rw [hn] at hd
+    simp only [hx.dvd_mul, Nat.prime_dvd_prime_iff_eq hx, p1, p2, p3, p4, p5] at hd
+    omega
+  · intro t ht
+    interval_cases t
+    · exact ⟨_, [], rfl, Or.inr ⟨n1, rfl, Or.inl ⟨10002200057, 1000953241157035918963, by norm_num, by norm_num, by norm_num, rfl, rfl⟩⟩⟩
+    · exact ⟨_, _, rfl, Or.inr ⟨n2, rfl, Or.inr ⟨rfl, rfl⟩⟩⟩
+    · exact ⟨_, _, rfl, Or.inr ⟨n3, rfl, Or.inl ⟨10009202107, 100003300009, by norm_num, by norm_num, by norm_num, rfl, rfl⟩⟩⟩
+    · exact ⟨_, _, rfl, Or.inr ⟨n4, rfl, Or.inr ⟨rfl, rfl⟩⟩⟩
+    · exact ⟨_, _, rfl, Or.inr ⟨n5, rfl, Or.inl ⟨100003, 1000003, by norm_num, by norm_num, by norm_num, rfl, rfl⟩⟩⟩
+    · exact ⟨100003, [1000003], rfl, Or.inl ⟨Or.inr p1, by simp [e1], by simp [r1], rfl⟩⟩
+    · exact ⟨1000003, [], rfl, Or.inl ⟨Or.inr p3, by simp, by simp, rfl⟩⟩
+  · intro i hi
+    have hi : i < 2 := hi
+    interval_cases i
+    · exact ⟨[], 100003, 1, [(1000003, 1)], rfl, rfl, by simp [e2, e3], by simp [r2, r3]⟩
+    · exact ⟨[(100003, 2)], 1000003, 1, [], rfl, rfl, by simp [e4, e5], by simp [r4, r5]⟩
+  · intro t ht
+    interval_cases t
+    exact ⟨[], 100019, [10009202107], rfl, by simp, Or.inr p2, by simp [e6], by simp [r6]⟩
+  · intro x hx
+    rw [List.mem_singleton.1 hx]
+    exact n4
+  · exact (List.Perm.swap _ _ _).cons _
+  · simp
+
+/-- The conditions of `Pfactor.factorize` on the start are needed. Each of four starts breaks one of them:
+4 recorded as a prime, the exponent 0, the prime 2 recorded twice, and the rest 15, which has small prime
+divisors. For each there is a run that meets everything else, and its answer is wrong: a number comes
+twice, or has the exponent 0, or is neither prime nor at least `100003 ^ 2`. -/
+theorem Pfactor.factorize_needs :
+    ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15)] : List (List (ℕ × ℕ) × ℕ)),
+    ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+      (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
+      (N M : ℕ) (O : List (ℕ × ℕ)) (U : List ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    (F 0 = x.1 ∧ W 0 = (if 1 < x.2 then [x.2] else []) ∧ K 0 = []) ∧
+    (∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v]))) ∧
+    W N = [] ∧ (G 0 = F N ∧ H 0 = K N) ∧
+    (∀ i < (F N).length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p)) ∧
+    (B 0 = G (F N).length ∧ C 0 = (H (F N).length).filter (· ≠ 1)) ∧
+    (∀ t < M, ∃ l v r, C t = l ++ v :: r ∧ (∀ y ∈ l, ¬ (y < 100003 ^ 2 ∨ T y)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
+    (∀ y ∈ C M, ¬ (y < 100003 ^ 2 ∨ T y)) ∧
+    (O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C M) ∧
+    ¬ ((O.map Prod.fst).Pairwise (· < ·) ∧ ∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1)) := by
+  obtain ⟨R, E, hR, hE, -⟩ := Pfactor.loops_exist
+  intro x hx
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl
+  · refine ⟨Nat.Prime, R, E, fun _ => [(4, 1)], fun _ => [], fun _ => [], fun _ => [(4, 1)],
+      fun _ => [], fun _ => [(4, 1)], fun _ => [], 0, 0, _, _, hR, hE, ⟨rfl, rfl, rfl⟩, by simp, rfl,
+      ⟨rfl, rfl⟩, ?_, ⟨rfl, rfl⟩, by simp, by simp, ⟨List.Perm.refl _, by simp⟩, List.Perm.refl _, ?_⟩
+    · intro i hi
+      have hi : i < 1 := hi
+      interval_cases i
+      exact ⟨[], _, _, _, rfl, rfl, rfl, rfl⟩
+    · norm_num
+  · refine ⟨Nat.Prime, R, E, fun _ => [(2, 0)], fun _ => [], fun _ => [], fun _ => [(2, 0)],
+      fun _ => [], fun _ => [(2, 0)], fun _ => [], 0, 0, _, _, hR, hE, ⟨rfl, rfl, rfl⟩, by simp, rfl,
+      ⟨rfl, rfl⟩, ?_, ⟨rfl, rfl⟩, by simp, by simp, ⟨List.Perm.refl _, by simp⟩, List.Perm.refl _, ?_⟩
+    · intro i hi
+      have hi : i < 1 := hi
+      interval_cases i
+      exact ⟨[], _, _, _, rfl, rfl, rfl, rfl⟩
+    · norm_num
+  · refine ⟨Nat.Prime, R, E, fun _ => [(2, 1), (2, 1)], fun _ => [], fun _ => [],
+      fun _ => [(2, 1), (2, 1)], fun _ => [], fun _ => [(2, 1), (2, 1)], fun _ => [], 0, 0, _, _,
+      hR, hE, ⟨rfl, rfl, rfl⟩, by simp, rfl,
+      ⟨rfl, rfl⟩, ?_, ⟨rfl, rfl⟩, by simp, by simp, ⟨List.Perm.refl _, by simp⟩, List.Perm.refl _, ?_⟩
+    · intro i hi
+      have hi : i < 2 := hi
+      interval_cases i
+      · exact ⟨[], _, _, _, rfl, rfl, rfl, rfl⟩
+      · exact ⟨[(2, 1)], _, _, _, rfl, rfl, rfl, rfl⟩
+    · norm_num
+  · refine ⟨Nat.Prime, R, E, fun t => [[], [(15, 1)]].getD t [], fun t => [[15], []].getD t [],
+      fun _ => [], fun _ => [(15, 1)], fun _ => [], fun _ => [(15, 1)], fun _ => [], 1, 0, _, _,
+      hR, hE, ⟨rfl, rfl, rfl⟩, ?_, rfl,
+      ⟨rfl, rfl⟩, ?_, ⟨rfl, rfl⟩, by simp, by simp, ⟨List.Perm.refl _, by simp⟩, List.Perm.refl _, ?_⟩
+    · intro t ht
+      interval_cases t
+      exact ⟨15, [], rfl, Or.inl ⟨Or.inl (by norm_num), by simp, by simp, rfl⟩⟩
+    · intro i hi
+      have hi : i < 1 := hi
+      interval_cases i
+      exact ⟨[], _, _, _, rfl, rfl, rfl, rfl⟩
+    · norm_num
+
+/-- The search for a perfect power tries the exponents from 2 to `(bits - 1) / 16`, where `bits` is the
+length of `m` in binary. That is far enough: if `m` is above 1, has no prime divisor up to 100000 and is
+`a ^ k` with `k` at least 2, then `k` is in that range. And `a` and `m / a` are two parts above 1 whose
+product is `m`. -/
+theorem Pfactor.power_found (m a k : ℕ) (hm : 1 < m)
+    (hr : ∀ q, q.Prime → q ∣ m → 100000 < q) (hk : 2 ≤ k) (h : a ^ k = m) :
+    k ≤ (Nat.size m - 1) / 16 ∧ 1 < a ∧ 1 < m / a ∧ m / a * a = m := by
+  have ha : 1 < a := by
+    by_contra hn
+    rcases (by omega : a = 0 ∨ a = 1) with rfl | rfl
+    · rw [zero_pow (by omega)] at h; omega
+    · rw [one_pow] at h; omega
+  have hd : a ∣ m := h ▸ dvd_pow_self a (by omega)
+  have h1 : 2 ^ 16 ≤ a := by
+    have h2 := hr a.minFac (Nat.minFac_prime (by omega)) (a.minFac_dvd.trans hd)
+    have h3 := Nat.minFac_le (by omega : 0 < a)
+    omega
+  have h4 : 2 ^ (16 * k) ≤ m := by
+    rw [pow_mul, ← h]
+    exact Nat.pow_le_pow_left h1 k
+  have h5 := Nat.lt_size.2 h4
+  refine ⟨by omega, ha, ?_, Nat.div_mul_cancel hd⟩
+  have h6 : m / a = a ^ (k - 1) := by
+    rw [← h, show k = k - 1 + 1 by omega, pow_succ]
+    simp [Nat.mul_div_cancel _ (by omega : 0 < a)]
+  rw [h6]
+  exact Nat.one_lt_pow (by omega) ha
+
+/-- `Pfactor.power_found` needs the condition on the prime divisors: `2 ^ 20` is a 20th power, and the
+search would stop at the exponent 1. -/
+theorem Pfactor.power_needs : 2 ^ 20 = 1048576 ∧ (Nat.size 1048576 - 1) / 16 = 1 := by
+  refine ⟨by norm_num, ?_⟩
+  rw [show 1048576 = 2 ^ 20 by norm_num, Nat.size_pow]
+
+/-- In a field, when squaring `x` again and again, `r` times, gives 1, then `x` is 1 or one of the squares
+on the way, `x` itself included, is -1. -/
+theorem Pfactor.minus_one {K : Type*} [Field K] (x : K) (r : ℕ) (h : x ^ 2 ^ r = 1) :
+    x = 1 ∨ ∃ t < r, x ^ 2 ^ t = -1 := by
+  induction r with
+  | zero => left; simpa using h
+  | succ r ih =>
+    rw [pow_succ, pow_mul] at h
+    rcases mul_self_eq_one_iff.1 ((pow_two _).symm.trans h) with h | h
+    · exact (ih h).imp id fun ⟨t, a, b⟩ => ⟨t, by omega, b⟩
+    · exact Or.inr ⟨r, by omega, h⟩
+
+/-- Every odd prime `p` passes the strong test with base 2. Write `p - 1` as `2 ^ r * s`. Then `2 ^ s`
+leaves the remainder 1, or one of `2 ^ s`, `2 ^ (2 * s)`, `2 ^ (4 * s)`, ..., with `r` numbers in all,
+leaves `p - 1`. -/
+theorem Pfactor.strong_two (p r s : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (h : p - 1 = 2 ^ r * s) :
+    2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1 := by
+  have := Fact.mk hp
+  have hp2 := hp.two_le
+  have h0 : (2 : ZMod p) ≠ 0 := by
+    intro h
+    have h3 : ((2 : ℕ) : ZMod p) = 0 := by exact_mod_cast h
+    have := Nat.le_of_dvd (by norm_num) ((ZMod.natCast_eq_zero_iff 2 p).1 h3)
+    omega
+  have h1 := ZMod.pow_card_sub_one_eq_one h0
+  rw [h, mul_comm, pow_mul] at h1
+  refine (Pfactor.minus_one _ r h1).imp (fun h => ?_) fun ⟨t, ht, h⟩ => ⟨t, ht, ?_⟩
+  · have h3 : ((2 ^ s : ℕ) : ZMod p) = ((1 : ℕ) : ZMod p) := by push_cast; exact h
+    have := (ZMod.natCast_eq_natCast_iff' _ _ _).1 h3
+    rwa [Nat.mod_eq_of_lt (by omega : 1 < p)] at this
+  · have h3 : ((2 ^ (2 ^ t * s) : ℕ) : ZMod p) = ((p - 1 : ℕ) : ZMod p) := by
+      rw [Nat.cast_sub (by omega)]
+      push_cast
+      rw [mul_comm, pow_mul, h]
+      simp
+    have := (ZMod.natCast_eq_natCast_iff' _ _ _).1 h3
+    rwa [Nat.mod_eq_of_lt (by omega : p - 1 < p)] at this
+
+/-- A prime `p` from 19 on that leaves 3 by 4: among 5, -7, 9, -11, ... there is a number, smaller than
+`p`, whose Jacobi symbol with `p` is not 1. Otherwise 2 would have the symbol -1, from `p - 10`, and the
+symbol 1, from `p - 14`. -/
+theorem Pfactor.search_three (p : ℕ) (hp : p.Prime) (h : 19 ≤ p)
+    (h4 : p % 4 = 3) : ∃ i, 2 * i + 5 < p ∧ jacobiSym ((-1) ^ i * (2 * i + 5)) p ≠ 1 := by
+  have := Fact.mk hp
+  simp only [← jacobiSym.legendreSym.to_jacobiSym]
+  by_contra hcon
+  push Not at hcon
+  have hp2 : p ≠ 2 := by omega
+  have hpos : ∀ k : ℕ, 5 ≤ k → k < p → k % 4 = 1 → legendreSym p k = 1 := by
+    intro k h5 hk hk4
+    have h1 := hcon ((k - 5) / 2) (by omega)
+    have h3 : Even ((k - 5) / 2) := ⟨(k - 5) / 4, by omega⟩
+    rw [h3.neg_one_pow, one_mul] at h1
+    rwa [show (2 * (((k - 5) / 2 : ℕ) : ℤ) + 5) = k by omega] at h1
+  have hneg : ∀ k : ℕ, 5 ≤ k → k < p → k % 4 = 3 → legendreSym p (-k) = 1 := by
+    intro k h5 hk hk4
+    have h1 := hcon ((k - 5) / 2) (by omega)
+    have h3 : Odd ((k - 5) / 2) := ⟨(k - 5) / 4, by omega⟩
+    rw [h3.neg_one_pow, neg_one_mul] at h1
+    rwa [show (2 * (((k - 5) / 2 : ℕ) : ℤ) + 5) = k by omega] at h1
+  have h5 : legendreSym p 5 = 1 := by exact_mod_cast hpos 5 le_rfl (by omega) rfl
+  have hsub : ∀ a : ℕ, a ≤ p → legendreSym p ((p - a : ℕ) : ℤ) = legendreSym p (-a) := by
+    intro a ha
+    rw [legendreSym, legendreSym, Nat.cast_sub ha]
+    simp
+  have e10 : legendreSym p 10 = legendreSym p 2 * legendreSym p 5 := by
+    rw [← legendreSym.mul]; norm_num
+  have e14 : legendreSym p 14 = legendreSym p 2 * legendreSym p 7 := by
+    rw [← legendreSym.mul]; norm_num
+  have hχ : ∀ a : ℤ, legendreSym p (-a) = -legendreSym p a := by
+    intro a
+    rw [legendreSym.at_neg hp2, ZMod.χ₄_nat_three_mod_four h4, neg_one_mul]
+  have a1 := hpos (p - 10) (by omega) (by omega) (by omega)
+  have a2 := hpos (p - 14) (by omega) (by omega) (by omega)
+  have a3 := hneg 7 (by norm_num) (by omega) rfl
+  rw [hsub 10 (by omega), hχ, Nat.cast_ofNat, e10, h5] at a1
+  rw [hsub 14 (by omega), hχ, Nat.cast_ofNat, e14] at a2
+  rw [hχ, Nat.cast_ofNat] at a3
+  have a4 : legendreSym p 7 = -1 := by omega
+  rw [a4] at a2
+  omega
+
+/-- The same for a prime `p` from 19 on that leaves 1 by 4. Otherwise all numbers from 1 to `p - 1` would
+have the symbol 1, but half of them have -1. -/
+theorem Pfactor.search_one (p : ℕ) (hp : p.Prime) (h : 19 ≤ p)
+    (h4 : p % 4 = 1) : ∃ i, 2 * i + 5 < p ∧ jacobiSym ((-1) ^ i * (2 * i + 5)) p ≠ 1 := by
+  have := Fact.mk hp
+  simp only [← jacobiSym.legendreSym.to_jacobiSym]
+  by_contra hcon
+  push Not at hcon
+  have hp2 : p ≠ 2 := by omega
+  have hpos : ∀ k : ℕ, 5 ≤ k → k < p → k % 4 = 1 → legendreSym p k = 1 := by
+    intro k h5 hk hk4
+    have h1 := hcon ((k - 5) / 2) (by omega)
+    have h3 : Even ((k - 5) / 2) := ⟨(k - 5) / 4, by omega⟩
+    rw [h3.neg_one_pow, one_mul] at h1
+    rwa [show (2 * (((k - 5) / 2 : ℕ) : ℤ) + 5) = k by omega] at h1
+  have hneg : ∀ k : ℕ, 5 ≤ k → k < p → k % 4 = 3 → legendreSym p (-k) = 1 := by
+    intro k h5 hk hk4
+    have h1 := hcon ((k - 5) / 2) (by omega)
+    have h3 : Odd ((k - 5) / 2) := ⟨(k - 5) / 4, by omega⟩
+    rw [h3.neg_one_pow, neg_one_mul] at h1
+    rwa [show (2 * (((k - 5) / 2 : ℕ) : ℤ) + 5) = k by omega] at h1
+  have h5 : legendreSym p 5 = 1 := by exact_mod_cast hpos 5 le_rfl (by omega) rfl
+  have hsub : ∀ a : ℕ, a ≤ p → legendreSym p ((p - a : ℕ) : ℤ) = legendreSym p (-a) := by
+    intro a ha
+    rw [legendreSym, legendreSym, Nat.cast_sub ha]
+    simp
+  have e10 : legendreSym p 10 = legendreSym p 2 * legendreSym p 5 := by
+    rw [← legendreSym.mul]; norm_num
+  have e15 : legendreSym p 15 = legendreSym p 3 * legendreSym p 5 := by
+    rw [← legendreSym.mul]; norm_num
+  have hχ : ∀ a : ℤ, legendreSym p (-a) = legendreSym p a := by
+    intro a
+    rw [legendreSym.at_neg hp2, ZMod.χ₄_nat_one_mod_four h4, one_mul]
+  have hk : ∀ k : ℕ, 5 ≤ k → k < p → k % 2 = 1 → legendreSym p k = 1 := by
+    intro k a b c
+    rcases (by omega : k % 4 = 1 ∨ k % 4 = 3) with h | h
+    · exact hpos k a b h
+    · rw [← hχ]; exact hneg k a b h
+  have h3 : legendreSym p 3 = 1 := by
+    have := hk 15 (by norm_num) (by omega) rfl
+    rw [Nat.cast_ofNat, e15, h5, mul_one] at this
+    exact this
+  have h2 : legendreSym p 2 = 1 := by
+    have := hk (p - 10) (by omega) (by omega) (by omega)
+    rw [hsub 10 (by omega), hχ, Nat.cast_ofNat, e10, h5, mul_one] at this
+    exact this
+  have hall : ∀ a : ℕ, 0 < a → a < p → legendreSym p a = 1 := by
+    intro a
+    induction a using Nat.strong_induction_on with
+    | _ a ih =>
+      intro h0 ha
+      rcases Nat.even_or_odd' a with ⟨b, rfl | rfl⟩
+      · rw [Nat.cast_mul, legendreSym.mul, ih b (by omega) (by omega) (by omega),
+          Nat.cast_ofNat, h2, one_mul]
+      · rcases (by omega : b = 0 ∨ b = 1 ∨ 2 ≤ b) with rfl | rfl | h
+        · simp
+        · simpa using h3
+        · exact hk _ (by omega) ha (by omega)
+  obtain ⟨z, hz⟩ := FiniteField.exists_nonsquare (F := ZMod p) (by
+    rw [ZMod.ringChar_zmod_n]; exact hp2)
+  have hz0 : z ≠ 0 := by rintro rfl; exact hz (IsSquare.zero)
+  have h6 := hall z.val (Nat.pos_of_ne_zero (by simpa using hz0)) (ZMod.val_lt z)
+  have h7 := (legendreSym.eq_one_iff' p (a := z.val) (by simpa using hz0)).1 h6
+  exact hz (by simpa using h7)
+
+/-- The search for the number `D` of the Lucas test runs through 5, -7, 9, -11, 13, ... and stops at the
+first one whose Jacobi symbol with `p` is not 1. For a prime `p` from 19 on it stops before it reaches
+`p`, and the symbol there is -1 and not 0. -/
+theorem Pfactor.search (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 := by
+  have := Fact.mk hp
+  simp only [← jacobiSym.legendreSym.to_jacobiSym]
+  have hne : ∀ i : ℕ, 2 * i + 5 < p → (((-1) ^ i * (2 * i + 5) : ℤ) : ZMod p) ≠ 0 := by
+    intro i hi h0
+    have h1 := (ZMod.intCast_zmod_eq_zero_iff_dvd _ p).1 h0
+    have h2 : (p : ℤ) ∣ 2 * i + 5 := by
+      rcases neg_one_pow_eq_or ℤ i with h | h <;> rw [h] at h1
+      · simpa using h1
+      · simpa using (dvd_neg.1 (by simpa using h1))
+    have := Nat.le_of_dvd (by omega) (by exact_mod_cast h2 : p ∣ 2 * i + 5)
+    omega
+  have hex : ∃ i, 2 * i + 5 < p ∧ legendreSym p ((-1) ^ i * (2 * i + 5)) ≠ 1 := by
+    simp only [jacobiSym.legendreSym.to_jacobiSym]
+    have := hp.eq_two_or_odd
+    rcases (by omega : p % 4 = 1 ∨ p % 4 = 3) with h4 | h4
+    · exact Pfactor.search_one p hp h h4
+    · exact Pfactor.search_three p hp h h4
+  obtain ⟨i, ⟨h1, h2⟩, h3⟩ : ∃ i, (2 * i + 5 < p ∧ legendreSym p ((-1) ^ i * (2 * i + 5)) ≠ 1) ∧
+      ∀ j < i, ¬ (2 * j + 5 < p ∧ legendreSym p ((-1) ^ j * (2 * j + 5)) ≠ 1) :=
+    ⟨Nat.find hex, Nat.find_spec hex, fun j hj => Nat.find_min hex hj⟩
+  refine ⟨i, h1, fun j hj => ?_, ?_⟩
+  · by_contra h
+    exact h3 j hj ⟨by omega, h⟩
+  · exact (legendreSym.eq_one_or_neg_one p (hne i h1)).resolve_left h2
+
+/-- `U` and `V` are the two sequences of the Lucas test for the number `Q`. In a field with two elements
+`a` and `b` whose sum is 1 and whose product is `Q`, `U k * (a - b)` is `a ^ k - b ^ k` and `V k` is
+`a ^ k + b ^ k`. -/
+theorem Pfactor.lucas_formulas {K : Type*} [Field K] (a b : K) (Q : ℤ) (h1 : a + b = 1)
+    (h2 : a * b = Q) (U V : ℕ → ℤ) (hU₀ : U 0 = 0) (hU₁ : U 1 = 1)
+    (hU : ∀ k, U (k + 2) = U (k + 1) - Q * U k) (hV₀ : V 0 = 2) (hV₁ : V 1 = 1)
+    (hV : ∀ k, V (k + 2) = V (k + 1) - Q * V k) (k : ℕ) :
+    (U k : K) * (a - b) = a ^ k - b ^ k ∧ (V k : K) = a ^ k + b ^ k := by
+  have key : ∀ k, ((U k : K) * (a - b) = a ^ k - b ^ k ∧ (V k : K) = a ^ k + b ^ k) ∧
+      ((U (k + 1) : K) * (a - b) = a ^ (k + 1) - b ^ (k + 1) ∧
+        (V (k + 1) : K) = a ^ (k + 1) + b ^ (k + 1)) := by
+    intro k
+    induction k with
+    | zero => simp [hU₀, hU₁, hV₀, hV₁, h1]; norm_num
+    | succ k ih =>
+      obtain ⟨⟨i1, i2⟩, i3, i4⟩ := ih
+      refine ⟨⟨i3, i4⟩, ?_, ?_⟩
+      · rw [show k + 1 + 1 = k + 2 from rfl, hU]
+        push_cast
+        rw [← h2]
+        have : a = 1 - b := by rw [← h1]; ring
+        linear_combination i3 - a * b * i1 + (a ^ (k + 1) - b ^ (k + 1)) * (-h1)
+      · rw [show k + 1 + 1 = k + 2 from rfl, hV]
+        push_cast
+        rw [← h2, i2, i4]
+        linear_combination (a ^ (k + 1) + b ^ (k + 1)) * (-h1)
+  exact (key k).1
+
+/-- When the Jacobi symbol of `D = 1 - 4 * Q` with the prime `p` is -1, `p` divides neither `D` nor `Q`:
+otherwise `D` would leave the remainder 0 or 1, and both are squares. -/
+theorem Pfactor.symbol_minus_one (p : ℕ) (hp : p.Prime) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1) : ¬ (p : ℤ) ∣ D ∧ ¬ (p : ℤ) ∣ Q := by
+  have := Fact.mk hp
+  rw [← jacobiSym.legendreSym.to_jacobiSym] at hD
+  have hns := (legendreSym.eq_neg_one_iff p).1 hD
+  refine ⟨fun h => hns ?_, fun h => hns ?_⟩
+  · rw [(ZMod.intCast_zmod_eq_zero_iff_dvd D p).2 h]
+    exact IsSquare.zero
+  · have h4 := (ZMod.intCast_zmod_eq_zero_iff_dvd Q p).2 h
+    have h5 : (D : ZMod p) = 1 := by
+      have : D = 1 - 4 * Q := by omega
+      rw [this]; push_cast; rw [h4]; ring
+    rw [h5]; exact IsSquare.one
+
+/-- In a field in which the odd prime `p` is 0, let `s` be a square root of `D`, whose Jacobi symbol with
+`p` is -1. Then `s ^ p` is `-s`. This is Euler's criterion: `D ^ (p / 2)` is -1. -/
+theorem Pfactor.root_turns (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D : ℤ) (hD : jacobiSym D p = -1)
+    (K : Type) [Field K] [CharP K p] (s : K) (hs : s ^ 2 = D) : s ^ p = -s := by
+  have := Fact.mk hp
+  rw [← jacobiSym.legendreSym.to_jacobiSym] at hD
+  have hpow := legendreSym.eq_pow p D
+  rw [hD] at hpow
+  have hodd := hp.eq_two_or_odd.resolve_left h2
+  have h3 := congrArg (ZMod.castHom (dvd_refl p) K) hpow
+  simp only [map_pow, map_intCast, Int.cast_neg, Int.cast_one, map_neg, map_one] at h3
+  have h4 : s ^ p = s ^ (2 * (p / 2) + 1) := by congr 1; omega
+  rw [h4, pow_succ, pow_mul, hs, ← h3]
+  ring
+
+/-- In a field in which the odd prime `p` is 0, let `s ^ p` be `-s`, with `s` not 0 and `s ^ 2` not 1.
+Then `(1 + s) / 2` and `(1 - s) / 2` have the sum 1 and, times 4, the product `1 - s ^ 2`; they are
+different and not 0; and their powers with the exponent `p + 1` are equal, because raising to the power
+`p` exchanges the two. -/
+theorem Pfactor.halves (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (K : Type) [Field K] [CharP K p]
+    (s : K) (hs₀ : s ≠ 0) (hs₁ : s ^ 2 ≠ 1) (hs : s ^ p = -s) :
+    (1 + s) / 2 + (1 - s) / 2 = 1 ∧ (1 + s) / 2 * ((1 - s) / 2) * 4 = 1 - s ^ 2 ∧
+    (1 + s) / 2 ≠ (1 - s) / 2 ∧ (1 + s) / 2 ≠ 0 ∧ (1 - s) / 2 ≠ 0 ∧
+    ((1 + s) / 2) ^ (p + 1) = ((1 - s) / 2) ^ (p + 1) := by
+  have := Fact.mk hp
+  have h20 : (2 : K) ≠ 0 := by
+    intro h
+    have h3 : ((2 : ℕ) : K) = 0 := by exact_mod_cast h
+    have := Nat.le_of_dvd (by norm_num) ((CharP.cast_eq_zero_iff K p 2).1 h3)
+    have := hp.two_le
+    omega
+  have h2p : (2 : K) ^ p = 2 := by
+    have h3 := congrArg (ZMod.castHom (dvd_refl p) K) (ZMod.pow_card (2 : ZMod p))
+    rwa [map_pow, map_ofNat] at h3
+  have hab : (1 + s) / 2 * ((1 - s) / 2) * 4 = 1 - s ^ 2 := by field_simp; ring
+  have hab0 : (1 + s) / 2 * ((1 - s) / 2) ≠ 0 := by
+    intro h
+    rw [h, zero_mul] at hab
+    exact hs₁ (sub_eq_zero.1 hab.symm).symm
+  have hap : ((1 + s) / 2) ^ p = (1 - s) / 2 := by
+    rw [div_pow, add_pow_char, h2p, hs, one_pow]; ring
+  have hbp : ((1 - s) / 2) ^ p = (1 + s) / 2 := by
+    rw [div_pow, sub_pow_char, h2p, hs, one_pow]; ring
+  refine ⟨by field_simp; ring, hab, ?_, left_ne_zero_of_mul hab0, right_ne_zero_of_mul hab0, ?_⟩
+  · intro h
+    have h3 : 2 * s = 0 := by
+      have := congrArg (· * 2) h
+      simp only [div_mul_cancel₀ _ h20] at this
+      linear_combination this
+    exact hs₀ ((mul_eq_zero.1 h3).resolve_left h20)
+  · rw [pow_succ, pow_succ, hap, hbp]; ring
+
+/-- For an odd prime `p` and `D = 1 - 4 * Q` whose Jacobi symbol with `p` is -1, there is a field in which
+`p` is 0 and which has two different elements `a` and `b`, neither of them 0, with the sum 1 and the
+product `Q`, and with `a ^ (p + 1) = b ^ (p + 1)`. With a square root `s` of `D`, they are `(1 + s) / 2`
+and `(1 - s) / 2`, and `s ^ p` is `-s`. -/
+theorem Pfactor.two_roots (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1) : ∃ (K : Type) (_ : Field K) (_ : CharP K p) (a b : K),
+    a + b = 1 ∧ a * b = Q ∧ a ≠ b ∧ a ≠ 0 ∧ b ≠ 0 ∧ a ^ (p + 1) = b ^ (p + 1) := by
+  have := Fact.mk hp
+  obtain ⟨s, hs⟩ := IsAlgClosed.exists_pow_nat_eq ((D : ℤ) : AlgebraicClosure (ZMod p))
+    (n := 2) (by norm_num)
+  obtain ⟨d1, d2⟩ := Pfactor.symbol_minus_one p hp D Q hQ hD
+  have hDQ : (D : AlgebraicClosure (ZMod p)) = 1 - 4 * Q := by
+    have : D = 1 - 4 * Q := by omega
+    rw [this]; push_cast; ring
+  have h40 : (4 : AlgebraicClosure (ZMod p)) ≠ 0 := by
+    intro h
+    have h3 : ((4 : ℕ) : AlgebraicClosure (ZMod p)) = 0 := by exact_mod_cast h
+    have h4 : p ∣ 2 ^ 2 := (CharP.cast_eq_zero_iff _ p 4).1 h3
+    exact h2 ((Nat.prime_dvd_prime_iff_eq hp Nat.prime_two).1 (hp.dvd_of_dvd_pow h4))
+  obtain ⟨h3, h4, h5, h6, h7, h8⟩ := Pfactor.halves p hp h2 (AlgebraicClosure (ZMod p)) s
+    (by
+      rintro rfl
+      exact d1 ((CharP.intCast_eq_zero_iff _ p D).1 (by rw [← hs]; ring)))
+    (by
+      rw [hs, hDQ]
+      intro h
+      refine d2 ((CharP.intCast_eq_zero_iff (AlgebraicClosure (ZMod p)) p Q).1 ?_)
+      exact (mul_eq_zero.1 (by linear_combination -h : (4 : AlgebraicClosure (ZMod p)) * Q = 0)).resolve_left h40)
+    (Pfactor.root_turns p hp h2 D hD (AlgebraicClosure (ZMod p)) s hs)
+  refine ⟨AlgebraicClosure (ZMod p), inferInstance, inferInstance, _, _, h3, ?_, h5, h6, h7, h8⟩
+  refine mul_right_cancel₀ h40 ?_
+  rw [h4, hs, hDQ]; ring
+
+/-- For every whole number `Q` there are sequences `U` and `V` with the rules that the theorems on the
+Lucas test use. -/
+theorem Pfactor.lucas_exists (Q : ℤ) : ∃ U V : ℕ → ℤ, U 0 = 0 ∧ U 1 = 1 ∧
+    (∀ k, U (k + 2) = U (k + 1) - Q * U k) ∧ V 0 = 2 ∧ V 1 = 1 ∧
+    (∀ k, V (k + 2) = V (k + 1) - Q * V k) := by
+  have key : ∀ x y : ℤ, ∃ f : ℕ → ℤ, f 0 = x ∧ f 1 = y ∧ ∀ k, f (k + 2) = f (k + 1) - Q * f k := by
+    intro x y
+    refine ⟨fun n => (Nat.rec (x, y) (fun _ s => (s.2, s.2 - Q * s.1)) n : ℤ × ℤ).1, rfl, rfl, ?_⟩
+    intro k
+    rfl
+  obtain ⟨U, a, b, c⟩ := key 0 1
+  obtain ⟨V, d, e, f⟩ := key 2 1
+  exact ⟨U, V, a, b, c, d, e, f⟩
+
+/-- Every odd prime `p` passes the strong Lucas test, for each `D = 1 - 4 * Q` whose Jacobi symbol with
+`p` is -1. Write `p + 1` as `2 ^ r * s`. Then `p` divides `U s`, or `p` divides one of `V s`, `V (2 * s)`,
+`V (4 * s)`, ..., with `r` numbers in all. -/
+theorem Pfactor.strong_lucas (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1) (U V : ℕ → ℤ) (hU₀ : U 0 = 0) (hU₁ : U 1 = 1)
+    (hU : ∀ k, U (k + 2) = U (k + 1) - Q * U k) (hV₀ : V 0 = 2) (hV₁ : V 1 = 1)
+    (hV : ∀ k, V (k + 2) = V (k + 1) - Q * V k) (r s : ℕ) (h : p + 1 = 2 ^ r * s) :
+    (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s) := by
+  obtain ⟨K, _, _, a, b, h1, h3, hne, ha, hb, hpow⟩ := Pfactor.two_roots p hp h2 D Q hQ hD
+  have key := Pfactor.lucas_formulas a b Q h1 h3 U V hU₀ hU₁ hU hV₀ hV₁ hV
+  have h4 : ((a / b) ^ s) ^ 2 ^ r = 1 := by
+    rw [← pow_mul, mul_comm, ← h, div_pow, hpow, div_self (pow_ne_zero _ hb)]
+  refine (Pfactor.minus_one _ r h4).imp (fun h5 => ?_) fun ⟨t, ht, h5⟩ => ⟨t, ht, ?_⟩
+  · rw [div_pow, div_eq_one_iff_eq (pow_ne_zero _ hb)] at h5
+    have h6 := (key s).1
+    rw [h5, sub_self] at h6
+    exact (CharP.intCast_eq_zero_iff K p _).1
+      ((mul_eq_zero.1 h6).resolve_right (sub_ne_zero.2 hne))
+  · rw [← pow_mul, mul_comm, div_pow, div_eq_iff (pow_ne_zero _ hb)] at h5
+    have h6 := (key (2 ^ t * s)).2
+    rw [h5] at h6
+    exact (CharP.intCast_eq_zero_iff K p _).1 (by rw [h6]; ring)
+
+/-- **Every prime passes the test, so a number that fails is not prime.** This is the strong Baillie-PSW
+test, for a prime `p` from 19 on. First part: the strong test with base 2. Second part: among 5, -7, 9,
+-11, ... the first `D` whose Jacobi symbol with `p` is not 1 comes before `p` and has the symbol -1; and
+with `Q = (1 - D) / 4`, `p` passes the strong Lucas test on `U` and `V`. So a part that fails this test,
+and is printed as "composite, unfactored", is not prime. The opposite is not proved and not known: a
+number that passes need not be prime. That gmpy2 (for Python) and GMP (for Rust) work out this test was
+read in their code; both reach `U` and `V` by doubling, which is not proved here. -/
+theorem Pfactor.primes_pass (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
+    (∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s) := by
+  refine ⟨fun r s hs _ => Pfactor.strong_two p r s hp (by omega) hs, ?_⟩
+  obtain ⟨i, h1, h2, h3⟩ := Pfactor.search p hp h
+  refine ⟨i, h1, h2, h3, fun Q U V hQ a b c d e f r s hs _ => ?_⟩
+  refine Pfactor.strong_lucas p hp (by omega) _ Q ?_ h3 U V a b c d e f r s hs
+  rw [hQ]
+  rcases Nat.even_or_odd' i with ⟨k, rfl | rfl⟩
+  · rw [pow_mul]; norm_num; omega
+  · rw [pow_succ, pow_mul]; norm_num; omega
+
+/-- Conditions of the theorems above: for the prime 11 the search for `D` finds only the symbol 1 before
+it reaches 11, so `Pfactor.search` needs a lower limit; and the prime 2 does not pass the strong test with
+base 2. -/
+theorem Pfactor.small_primes_differ :
+    (∀ i : ℕ, 2 * i + 5 < 11 → jacobiSym ((-1) ^ i * (2 * i + 5)) 11 = 1) ∧
+    2 - 1 = 2 ^ 0 * 1 ∧ 2 ^ 1 % 2 ≠ 1 := by
+  refine ⟨fun i hi => ?_, by norm_num, by norm_num⟩
+  have : i < 3 := by omega
+  interval_cases i <;> norm_num
+
+/-- Instead of one gcd for each difference `d i`, rho multiplies the differences into one number `a`,
+always keeping the remainder by `m`. Its gcd with `m` is 1 exactly when that holds for the number at the
+start and for each difference. -/
+theorem Pfactor.gathered (m : ℕ) (d a : ℕ → ℕ) (ha : ∀ k, a (k + 1) = a k * d (k + 1) % m) (k : ℕ) :
+    Nat.gcd (a k) m = 1 ↔ Nat.gcd (a 0) m = 1 ∧ ∀ i, 1 ≤ i → i ≤ k → Nat.gcd (d i) m = 1 := by
+  induction k with
+  | zero => simp; intros; omega
+  | succ k ih =>
+    have h1 : Nat.gcd (a (k + 1)) m = 1 ↔ Nat.gcd (a k) m = 1 ∧ Nat.gcd (d (k + 1)) m = 1 := by
+      rw [ha, ← Nat.gcd_rec, Nat.gcd_comm]
+      exact Nat.coprime_mul_iff_left
+    rw [h1, ih]
+    constructor
+    · rintro ⟨⟨h2, h3⟩, h4⟩
+      refine ⟨h2, fun i a b => ?_⟩
+      rcases (by omega : i ≤ k ∨ i = k + 1) with h | rfl
+      · exact h3 i a h
+      · exact h4
+    · rintro ⟨h2, h3⟩
+      exact ⟨⟨h2, fun i a b => h3 i a (by omega)⟩, h3 _ (by omega) le_rfl⟩
+
+/-- The same over all rounds: `a j k` is the collected product after `k` differences of round `j`, and
+round `j` has `2 ^ j` of them. Its gcd with `m` is 1 exactly when no difference so far shares a divisor
+with `m`. -/
+theorem Pfactor.rounds (m : ℕ) (d a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1)
+    (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j))
+    (j k : ℕ) : Nat.gcd (a j k) m = 1 ↔ (∀ i, 1 ≤ i → i ≤ k → Nat.gcd (d j i) m = 1) ∧
+      ∀ j' < j, ∀ i, 1 ≤ i → i ≤ 2 ^ j' → Nat.gcd (d j' i) m = 1 := by
+  induction j generalizing k with
+  | zero =>
+    rw [Pfactor.gathered m (d 0) (a 0) (ha 0) k, h₀]
+    simp
+  | succ j ih =>
+    rw [Pfactor.gathered m (d (j + 1)) (a (j + 1)) (ha (j + 1)) k, ha', ih]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩
+      refine ⟨h3, fun j' hj => ?_⟩
+      rcases (by omega : j' < j ∨ j' = j) with h | rfl
+      · exact h2 j' h
+      · exact h1
+    · rintro ⟨h1, h2⟩
+      exact ⟨⟨h2 j (by omega), fun j' hj => h2 j' (by omega)⟩, h1⟩
+
+/-- For every `m`, every `c` and every start `y` there are a walk, differences and collected products with
+all the rules of `Pfactor.rho`. `Pfactor.rho_cole` has a run of a real size. -/
+theorem Pfactor.rho_exists (m c y : ℕ) : ∃ (Y : ℕ → ℕ) (d a : ℕ → ℕ → ℕ), Y 0 = y ∧
+    (∀ i, Y (i + 1) = (Y i * Y i + c) % m) ∧
+    (∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs) ∧
+    a 0 0 = 1 ∧ (∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) ∧
+    ∀ j, a (j + 1) 0 = a j (2 ^ j) := by
+  have key : ∀ d : ℕ → ℕ → ℕ, ∃ a : ℕ → ℕ → ℕ, a 0 0 = 1 ∧
+      (∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) ∧ ∀ j, a (j + 1) 0 = a j (2 ^ j) := by
+    intro d
+    refine ⟨fun j => Nat.rec (motive := fun _ => ℕ → ℕ)
+      (fun k => Nat.rec 1 (fun k x => x * d 0 (k + 1) % m) k)
+      (fun j f k => Nat.rec (f (2 ^ j)) (fun k x => x * d (j + 1) (k + 1) % m) k) j,
+      rfl, ?_, fun _ => rfl⟩
+    intro j k
+    cases j <;> rfl
+  obtain ⟨Y, h0, hY⟩ : ∃ Y : ℕ → ℕ, Y 0 = y ∧ ∀ i, Y (i + 1) = (Y i * Y i + c) % m :=
+    ⟨fun n => Nat.rec y (fun _ x => (x * x + c) % m) n, rfl, fun _ => rfl⟩
+  obtain ⟨a, h⟩ := key fun j i => ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs
+  exact ⟨Y, _, a, h0, hY, fun _ _ => rfl, h⟩
+
+/-- `k` steps of the walk, made one after the other from `Y i`, end at `Y (i + k)`. -/
+theorem Pfactor.rho_walk (m c : ℕ) (Y : ℕ → ℕ) (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m)
+    (i k : ℕ) : (fun y ↦ (y * y + c) % m)^[k] (Y i) = Y (i + k) := by
+  induction k with
+  | zero => rfl
+  | succ k ih => rw [Function.iterate_succ_apply', ih, ← add_assoc, hY]
+
+/-- A piece of a round, worked out as both programs do it: from the number reached and the product so far,
+`n` times make a step and multiply by the difference from the kept number. The two subtractions, which
+stop at 0, add up to that difference. The result is the number and the product `n` comparisons later. -/
+theorem Pfactor.rho_collect (m c : ℕ) (Y : ℕ → ℕ) (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m)
+    (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) (j k n : ℕ) :
+    (fun s : ℕ × ℕ ↦ ((s.1 * s.1 + c) % m, s.2 * ((Y (2 * 2 ^ j - 2) - (s.1 * s.1 + c) % m) +
+      ((s.1 * s.1 + c) % m - Y (2 * 2 ^ j - 2))) % m))^[n]
+      (Y (3 * 2 ^ j - 2 + k), a j k) = (Y (3 * 2 ^ j - 2 + (k + n)), a j (k + n)) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [Function.iterate_succ_apply', ih, ← add_assoc k n 1, ha, hd, ← add_assoc _ (k + n) 1, hY]
+    dsimp only
+    congr 3
+    omega
+
+/-- Why rho works. `Y` is the walk `x * x + c` modulo `m`, from any start, and `p` divides `m`. In each
+round `j` with `2 ^ j` at least `p`, one of the `2 ^ j` differences of the round is a multiple of `p`. -/
+theorem Pfactor.rho_meets (m c p : ℕ) (hp : 0 < p) (hpm : p ∣ m) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (j : ℕ) (hj : p ≤ 2 ^ j) :
+    ∃ i, 1 ≤ i ∧ i ≤ 2 ^ j ∧
+      p ∣ ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs := by
+  obtain ⟨x, hx, y, hy, hne, hxy⟩ := Finset.exists_ne_map_eq_of_card_lt_of_maps_to
+    (s := Finset.range (p + 1)) (t := Finset.range p) (f := fun i => Y i % p) (by simp)
+    (by intro i _; simpa using Nat.mod_lt _ hp)
+  have hstep : ∀ u v, Y u % p = Y v % p → ∀ k, Y (u + k) % p = Y (v + k) % p := by
+    intro u v h k
+    induction k with
+    | zero => exact h
+    | succ k ih =>
+      rw [← add_assoc, ← add_assoc, hY, hY, Nat.mod_mod_of_dvd _ hpm, Nat.mod_mod_of_dvd _ hpm]
+      exact Nat.ModEq.add_right c (Nat.ModEq.mul ih ih)
+  obtain ⟨u, l, hl, hul, h⟩ : ∃ u l, 0 < l ∧ u + l ≤ p ∧ Y u % p = Y (u + l) % p := by
+    simp only [Finset.mem_range] at hx hy
+    rcases lt_or_gt_of_ne hne with h | h
+    · exact ⟨x, y - x, by omega, by omega, by rw [show x + (y - x) = y by omega]; exact hxy⟩
+    · exact ⟨y, x - y, by omega, by omega, by rw [show y + (x - y) = x by omega]; exact hxy.symm⟩
+  have hturn : ∀ k, Y (2 * 2 ^ j - 2) % p = Y (2 * 2 ^ j - 2 + l * k) % p := by
+    intro k
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      have h1 := hstep u (u + l) h (2 * 2 ^ j - 2 - u + l * k)
+      rw [show u + (2 * 2 ^ j - 2 - u + l * k) = 2 * 2 ^ j - 2 + l * k by omega,
+        show u + l + (2 * 2 ^ j - 2 - u + l * k) = 2 * 2 ^ j - 2 + l * (k + 1) by
+          rw [mul_add]; omega] at h1
+      exact ih.trans h1
+  have h2 := Nat.div_add_mod (2 ^ j) l
+  have h3 := Nat.mod_lt (2 ^ j) hl
+  have h4 := hturn (2 ^ j / l + 1)
+  rw [mul_add, mul_one] at h4
+  refine ⟨l * (2 ^ j / l) + l - 2 ^ j, by omega, by omega, ?_⟩
+  rw [show 3 * 2 ^ j - 2 + (l * (2 ^ j / l) + l - 2 ^ j)
+    = 2 * 2 ^ j - 2 + (l * (2 ^ j / l) + l) by omega]
+  exact Int.natCast_dvd.1 ((Nat.modEq_iff_dvd).1 (Nat.ModEq.symm h4))
+
+/-- **One walk of Pollard's rho, with Brent's rounds.** `Y` is the walk `x * x + c` modulo `m`, from any
+start; both programs start at 2. Round `j` keeps the number with the index `2 * 2 ^ j - 2` and compares it
+with the `2 ^ j` numbers after the index `3 * 2 ^ j - 2`; `d j i` is the difference. `a` is the product of
+the differences modulo `m`, kept from round to round, and both programs take its gcd with `m` after every
+100 differences and at the end of a round. Let batch `b` of round `j` be the first with a gcd other than 1
+(conditions `hb` and `hs`). Then a difference of this very batch shares a divisor with `m`, so the walk
+back through the batch ends inside it, and no earlier difference, in any round, shared one: nothing was
+overlooked. Every round before `j` had fewer than `p` differences, for each prime `p` that divides `m`, so
+without a budget the search always ends. And the result `g`, which is that gcd, or the first one on the
+way back if that gcd is `m`, divides `m` and is above 1; it is `m`, which both programs count as a
+failure, or `m` is split into two numbers above 1, and then `m` is not prime. Not in the theorem: the
+budget of `2 ^ 20` steps, after which both programs give up. How soon a divisor is found is not proved,
+apart from that limit. -/
+theorem Pfactor.rho (m c : ℕ) (hm : 1 < m) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m)
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)) (j b : ℕ)
+    (hb : ∀ j' b', 100 * b' < 2 ^ j' → (j' < j ∨ j' = j ∧ b' < b) →
+      Nat.gcd (a j' (min (100 * (b' + 1)) (2 ^ j'))) m = 1)
+    (hs : Nat.gcd (a j (min (100 * (b + 1)) (2 ^ j))) m ≠ 1) :
+    ∃ i, 100 * b < i ∧ i ≤ min (100 * (b + 1)) (2 ^ j) ∧ 1 < Nat.gcd (d j i) m ∧
+      (∀ j' i', 1 ≤ i' → i' ≤ 2 ^ j' → (j' < j ∨ j' = j ∧ i' < i) → Nat.gcd (d j' i') m = 1) ∧
+      (∀ p, p.Prime → p ∣ m → ∀ j' < j, 2 ^ j' < p) ∧
+      ∀ g, g = (if Nat.gcd (a j (min (100 * (b + 1)) (2 ^ j))) m = m then Nat.gcd (d j i) m
+        else Nat.gcd (a j (min (100 * (b + 1)) (2 ^ j))) m) →
+        g ∣ m ∧ 1 < g ∧ (g = m ∨ 1 < m / g ∧ ¬ m.Prime) := by
+  have key := Pfactor.rounds m d a h₀ ha ha'
+  have hpos : ∀ x, Nat.gcd x m ≠ 1 → 1 < Nat.gcd x m := by
+    intro x hx
+    have := Nat.gcd_pos_of_pos_right x (by omega : 0 < m)
+    omega
+  -- all rounds before round `j` were passed in full
+  have h1 : ∀ j' < j, ∀ i, 1 ≤ i → i ≤ 2 ^ j' → Nat.gcd (d j' i) m = 1 := by
+    intro j' hj i h1 h2
+    have h3 : 0 < 2 ^ j' := by positivity
+    have h4 := hb j' ((2 ^ j' - 1) / 100) (by omega) (Or.inl hj)
+    rw [min_eq_right (by omega)] at h4
+    exact ((key j' _).1 h4).1 i h1 h2
+  -- and so were the earlier batches of round `j`
+  have h2 : ∀ i, 1 ≤ i → i ≤ 100 * b → i ≤ 2 ^ j → Nat.gcd (d j i) m = 1 := by
+    intro i a1 a2 a3
+    have h4 := hb j ((i - 1) / 100) (by omega) (Or.inr ⟨rfl, by omega⟩)
+    exact ((key j _).1 h4).1 i a1 (le_min (by omega) a3)
+  have h3 : ∃ i, 1 ≤ i ∧ i ≤ min (100 * (b + 1)) (2 ^ j) ∧ Nat.gcd (d j i) m ≠ 1 := by
+    by_contra hn
+    push Not at hn
+    exact hs ((key j _).2 ⟨hn, h1⟩)
+  obtain ⟨i, ⟨i1, i2, i3⟩, i4⟩ : ∃ i, (1 ≤ i ∧ i ≤ min (100 * (b + 1)) (2 ^ j) ∧
+      Nat.gcd (d j i) m ≠ 1) ∧ ∀ i' < i, ¬ (1 ≤ i' ∧ i' ≤ min (100 * (b + 1)) (2 ^ j) ∧
+      Nat.gcd (d j i') m ≠ 1) := ⟨Nat.find h3, Nat.find_spec h3, fun i' h => Nat.find_min h3 h⟩
+  refine ⟨i, ?_, i2, hpos _ i3, ?_, ?_, ?_⟩
+  · by_contra hn
+    exact i3 (h2 i i1 (by omega) (i2.trans (min_le_right _ _)))
+  · rintro j' i' a1 a2 (h | ⟨rfl, h⟩)
+    · exact h1 j' h i' a1 a2
+    · by_contra hn
+      exact i4 i' h ⟨a1, by omega, hn⟩
+  · intro p hp hpm j' hj
+    by_contra hn
+    obtain ⟨k, k1, k2, k3⟩ := Pfactor.rho_meets m c p hp.pos hpm Y hY j' (not_lt.1 hn)
+    rw [← hd] at k3
+    have k4 := Nat.dvd_gcd k3 hpm
+    rw [h1 j' hj k k1 k2, Nat.dvd_one] at k4
+    exact hp.ne_one k4
+  · intro g hg
+    have h5 : g ∣ m ∧ 1 < g := by
+      rw [hg]
+      split_ifs
+      · exact ⟨Nat.gcd_dvd_right _ _, hpos _ i3⟩
+      · exact ⟨Nat.gcd_dvd_right _ _, hpos _ hs⟩
+    refine ⟨h5.1, h5.2, ?_⟩
+    by_cases h : g = m
+    · exact Or.inl h
+    · right
+      obtain ⟨k, hk⟩ := h5.1
+      have h6 : k ≠ 0 := by rintro rfl; omega
+      have h7 : k ≠ 1 := by rintro rfl; omega
+      refine ⟨?_, fun hp => ?_⟩
+      · rw [hk, Nat.mul_div_cancel_left k (by omega)]; omega
+      · rcases (Nat.dvd_prime hp).1 h5.1 with h | h <;> omega
+
+/-- The conditions of `Pfactor.rho` are needed. For 8051, from the start 2: after the first round the gcd
+is 1, so without `hs` the batch need not hold a divisor; and after the third round the gcd is not 1, but a
+difference in the second had given 97 already, so without `hb` an earlier one may have been missed. And
+for `m = 0`, where remainders by 0 are the numbers themselves, there is a run whose first gcd is 24, and
+24 is neither 0 nor does it split 0 into two numbers above 1. -/
+theorem Pfactor.rho_needs :
+    (∀ (Y : ℕ → ℕ), Y 0 = 2 → (∀ i, Y (i + 1) = (Y i * Y i + 1) % 8051) → ∀ d a : ℕ → ℕ → ℕ,
+      (∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs) → a 0 0 = 1 →
+      (∀ j k, a j (k + 1) = a j k * d j (k + 1) % 8051) → (∀ j, a (j + 1) 0 = a j (2 ^ j)) →
+      Nat.gcd (d 0 1) 8051 = 1 ∧ Nat.gcd (a 0 1) 8051 = 1 ∧ Nat.gcd (d 1 1) 8051 = 97 ∧
+      Nat.gcd (a 1 2) 8051 = 97 ∧ Nat.gcd (a 2 4) 8051 ≠ 1) ∧
+    ∃ (Y : ℕ → ℕ) (d a : ℕ → ℕ → ℕ), (∀ i, Y (i + 1) = (Y i * Y i + 1) % 0) ∧
+      (∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs) ∧ a 0 0 = 1 ∧
+      (∀ j k, a j (k + 1) = a j k * d j (k + 1) % 0) ∧ (∀ j, a (j + 1) 0 = a j (2 ^ j)) ∧
+      Nat.gcd (a 0 (min (100 * (0 + 1)) (2 ^ 0))) 0 = 24 ∧ ¬ (24 = 0 ∨ 1 < 0 / 24) := by
+  constructor
+  · intro Y h0 hY d a hd h₀ ha ha'
+    have w := fun k => (Pfactor.rho_walk _ 1 Y hY 0 k).symm
+    simp only [zero_add, h0] at w
+    have a1 : a 0 1 = 24 := by rw [ha, h₀, hd, w, w]; decide +kernel
+    have a2 : a 1 2 = 97 * 65 := by
+      rw [ha, ha, ha', show 2 ^ 0 = 1 from rfl, a1, hd, hd, w, w, w]; decide +kernel
+    have a3 : a 2 4 = 0 := by
+      rw [ha, ha, ha, ha, ha', show 2 ^ 1 = 2 from rfl, a2, hd, hd, hd, hd, w, w, w, w, w]
+      decide +kernel
+    refine ⟨by rw [hd, w, w]; decide +kernel, by rw [a1]; decide, by rw [hd, w, w]; decide +kernel,
+      by rw [a2]; decide, by rw [a3]; decide⟩
+  · obtain ⟨Y, d, a, h0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists 0 1 2
+    refine ⟨Y, d, a, hY, hd, h₀, ha, ha', ?_, by norm_num⟩
+    have y1 : Y 1 = 5 := by rw [hY, h0]
+    have y2 : Y 2 = 26 := by rw [hY, y1]
+    have a1 : a 0 1 = 24 := by
+      rw [ha, h₀, hd, show 3 * 2 ^ 0 - 2 + (0 + 1) = 2 from rfl, y2,
+        show 2 * 2 ^ 0 - 2 = 0 from rfl, h0]
+      rfl
+    rw [show min (100 * (0 + 1)) (2 ^ 0) = 1 from rfl, a1, Nat.gcd_zero_right]
+
+/-- One step in the list of divisors: `S` lists the divisors of `m`, each once, and the prime `p` does not
+divide `m`. Each of them times each of `1`, `p`, ..., `p ^ e` lists the divisors of `m * p ^ e`, each
+once. -/
+theorem Pfactor.divisors_step (S : List ℕ) (m p e : ℕ) (hp : p.Prime)
+    (hpm : ¬ p ∣ m) (hS : S.Nodup) (hS' : ∀ d, d ∈ S ↔ d ∣ m) :
+    (S.flatMap fun d ↦ (List.range (e + 1)).map fun k ↦ d * p ^ k).Nodup ∧
+    ∀ d, d ∈ (S.flatMap fun d ↦ (List.range (e + 1)).map fun k ↦ d * p ^ k) ↔ d ∣ m * p ^ e := by
+  have hnd : ∀ d ∈ S, ¬ p ∣ d := fun d hd h => hpm (h.trans ((hS' d).1 hd))
+  have hinj : ∀ d ∈ S, ∀ d' ∈ S, ∀ k k', d * p ^ k = d' * p ^ k' → d = d' ∧ k = k' := by
+    intro d hd d' hd' k k' h
+    have h1 := congrArg (fun z => z.factorization p) h
+    have hd0 : d ≠ 0 := by rintro rfl; exact hnd 0 hd (dvd_zero _)
+    have hd0' : d' ≠ 0 := by rintro rfl; exact hnd 0 hd' (dvd_zero _)
+    simp only [Nat.factorization_mul hd0 (pow_pos hp.pos _).ne',
+      Nat.factorization_mul hd0' (pow_pos hp.pos _).ne', Finsupp.add_apply,
+      Nat.factorization_eq_zero_of_not_dvd (hnd d hd),
+      Nat.factorization_eq_zero_of_not_dvd (hnd d' hd'), Nat.factorization_pow,
+      Finsupp.smul_apply, hp.factorization_self, smul_eq_mul, mul_one, zero_add] at h1
+    subst h1
+    exact ⟨Nat.eq_of_mul_eq_mul_right (pow_pos hp.pos _) h, rfl⟩
+  constructor
+  · rw [List.nodup_flatMap]
+    constructor
+    · intro d hd
+      refine List.Nodup.map_on ?_ List.nodup_range
+      intro k _ k' _ h
+      exact (hinj d hd d hd k k' h).2
+    · refine List.Pairwise.imp_of_mem ?_ hS
+      intro d d' hd hd' hne x hx hx'
+      obtain ⟨k, -, rfl⟩ := List.mem_map.1 hx
+      obtain ⟨k', -, h⟩ := List.mem_map.1 hx'
+      exact hne (hinj d' hd' d hd k' k h).1.symm
+  · intro d
+    simp only [List.mem_flatMap, List.mem_map, List.mem_range]
+    constructor
+    · rintro ⟨x, hx, k, hk, rfl⟩
+      exact Nat.mul_dvd_mul ((hS' x).1 hx) (pow_dvd_pow p (by omega))
+    · intro h
+      obtain ⟨x, y, hx, hy, rfl⟩ := (Nat.dvd_mul).1 h
+      obtain ⟨k, hk, rfl⟩ := (Nat.dvd_prime_pow hp).1 hy
+      exact ⟨x, (hS' x).2 hx, k, by omega, rfl⟩
+
+/-- **What the factors tell.** `O` lists different primes with exponents of at least 1, and `n` is the
+product of the powers. Then the three products that `--facts` prints are the number of divisors of `n`,
+the sum of the divisors and Euler's function of `n`. And `S`, the list under each answer, sorted, holds
+every divisor of `n` exactly once and nothing else. It starts from the list `[1]` and takes one prime
+after the other. -/
+theorem Pfactor.facts (O : List (ℕ × ℕ)) (hO : ∀ f ∈ O, f.1.Prime ∧ 1 ≤ f.2)
+    (hO' : (O.map Prod.fst).Nodup) (n : ℕ) (hn : (O.map fun f ↦ f.1 ^ f.2).prod = n)
+    (S : List ℕ) (hS : S.Pairwise (· ≤ ·))
+    (hS' : S.Perm (O.foldl (fun S f ↦
+      S.flatMap fun d ↦ (List.range (f.2 + 1)).map fun k ↦ d * f.1 ^ k) [1])) :
+    (O.map fun f ↦ f.2 + 1).prod = n.divisors.card ∧
+    (O.map fun f ↦ (f.1 ^ (f.2 + 1) - 1) / (f.1 - 1)).prod = ∑ d ∈ n.divisors, d ∧
+    (O.map fun f ↦ f.1 ^ (f.2 - 1) * (f.1 - 1)).prod = n.totient ∧
+    S.Pairwise (· < ·) ∧ ∀ d, d ∈ S ↔ d ∣ n := by
+  subst hn
+  have hcop : ∀ (g : ℕ × ℕ) (O : List (ℕ × ℕ)), g.1.Prime → (∀ f ∈ O, f.1.Prime) →
+      g.1 ∉ O.map Prod.fst → ¬ g.1 ∣ (O.map fun f ↦ f.1 ^ f.2).prod := by
+    intro g O hg hO hn h
+    obtain ⟨y, hy, hd⟩ := (Prime.dvd_prod_iff hg.prime).1 h
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.1 hy
+    exact hn ((Nat.prime_dvd_prime_iff_eq hg (hO k hk)).1 (hg.dvd_of_dvd_pow hd) ▸
+      List.mem_map.2 ⟨k, hk, rfl⟩)
+  have h1 : (O.map fun f : ℕ × ℕ ↦ f.2 + 1).prod = (O.map fun f : ℕ × ℕ ↦ f.1 ^ f.2).prod.divisors.card ∧
+      (O.map fun f : ℕ × ℕ ↦ (f.1 ^ (f.2 + 1) - 1) / (f.1 - 1)).prod =
+        ∑ d ∈ (O.map fun f : ℕ × ℕ ↦ f.1 ^ f.2).prod.divisors, d ∧
+      (O.map fun f : ℕ × ℕ ↦ f.1 ^ (f.2 - 1) * (f.1 - 1)).prod =
+        (O.map fun f : ℕ × ℕ ↦ f.1 ^ f.2).prod.totient := by
+    clear hS'
+    induction O with
+    | nil => simp
+    | cons g O ih =>
+      obtain ⟨hg, hg2⟩ := hO g (by simp)
+      obtain ⟨n1, n2⟩ := List.nodup_cons.1 (by simpa using hO' : (g.1 :: O.map Prod.fst).Nodup)
+      obtain ⟨i1, i2, i3⟩ := ih (fun f hf => hO f (by simp [hf])) n2
+      have hc : Nat.Coprime (g.1 ^ g.2) (O.map fun f ↦ f.1 ^ f.2).prod :=
+        Nat.Coprime.pow_left _ ((Nat.Prime.coprime_iff_not_dvd hg).2
+          (hcop g O hg (fun f hf => (hO f (by simp [hf])).1) n1))
+      simp only [List.map_cons, List.prod_cons, i1, i2, i3]
+      refine ⟨?_, ?_, ?_⟩
+      · have := ArithmeticFunction.isMultiplicative_sigma (k := 0) |>.map_mul_of_coprime hc
+        simp only [ArithmeticFunction.sigma_zero_apply] at this
+        rw [this, Nat.divisors_prime_pow hg]
+        simp
+      · have := ArithmeticFunction.isMultiplicative_sigma (k := 1) |>.map_mul_of_coprime hc
+        simp only [ArithmeticFunction.sigma_one_apply] at this
+        rw [this, Nat.sum_divisors_prime_pow hg, Nat.geomSum_eq hg.two_le]
+      · rw [Nat.totient_mul hc, Nat.totient_prime_pow hg hg2]
+  have h2 : ∀ (O : List (ℕ × ℕ)) (S : List ℕ) (m : ℕ), 0 < m → S.Nodup → (∀ d, d ∈ S ↔ d ∣ m) →
+      (∀ f ∈ O, f.1.Prime ∧ ¬ f.1 ∣ m) → (O.map Prod.fst).Nodup →
+      (O.foldl (fun S f ↦
+        S.flatMap fun d ↦ (List.range (f.2 + 1)).map fun k ↦ d * f.1 ^ k) S).Nodup ∧
+      ∀ d, d ∈ (O.foldl (fun S f ↦
+        S.flatMap fun d ↦ (List.range (f.2 + 1)).map fun k ↦ d * f.1 ^ k) S) ↔
+        d ∣ m * (O.map fun f ↦ f.1 ^ f.2).prod := by
+    intro O
+    induction O with
+    | nil => intro S m _ a b _ _; simpa using ⟨a, b⟩
+    | cons g O ih =>
+      intro S m hm a b hf hnod
+      obtain ⟨n1, n2⟩ := List.nodup_cons.1 (by simpa using hnod : (g.1 :: O.map Prod.fst).Nodup)
+      obtain ⟨g1, g2⟩ := hf g (by simp)
+      obtain ⟨s1, s2⟩ := Pfactor.divisors_step S m g.1 g.2 g1 g2 a b
+      have := ih _ (m * g.1 ^ g.2) (Nat.mul_pos hm (pow_pos g1.pos _)) s1 s2 (by
+        intro f hf'
+        obtain ⟨f1, f2⟩ := hf f (by simp [hf'])
+        refine ⟨f1, fun h => ?_⟩
+        rcases f1.dvd_mul.1 h with h | h
+        · exact f2 h
+        · exact n1 ((Nat.prime_dvd_prime_iff_eq f1 g1).1 (f1.dvd_of_dvd_pow h) ▸
+            List.mem_map.2 ⟨f, hf', rfl⟩)) n2
+      simpa [mul_assoc] using this
+  obtain ⟨s1, s2⟩ := h2 O [1] 1 one_pos (by simp) (by simp)
+    (fun f hf => ⟨(hO f hf).1, by rw [Nat.dvd_one]; exact (hO f hf).1.ne_one⟩) hO'
+  refine ⟨h1.1, h1.2.1, h1.2.2, ?_, fun d => ?_⟩
+  · exact (hS.and (hS'.nodup_iff.2 s1)).imp fun h => lt_of_le_of_ne h.1 h.2
+  · rw [hS'.mem_iff, s2, one_mul]
+
+/-- The conditions of `Pfactor.facts` are needed: with 4 taken for a prime, the first product for `4 ^ 1`
+is 2, but 4 has three divisors. With the prime 2 listed twice, the product is 4, and `2 ^ 1 * 2 ^ 1` has
+three divisors. With the exponent 0 for the prime 3, the third product is 2, but Euler's function of 1 is
+1. -/
+theorem Pfactor.facts_needs :
+    (2 : ℕ) ≠ (4 ^ 1).divisors.card ∧ (2 * 2 : ℕ) ≠ (2 ^ 1 * 2 ^ 1).divisors.card ∧
+    3 ^ (0 - 1) * (3 - 1) ≠ (3 ^ 0).totient := by
+  decide
+
+/-- The README's first example: the list of 360 and its 24 factors meet every condition of
+`Pfactor.facts`, and the three products are 24, 1170 and 96. -/
+theorem Pfactor.facts_360 :
+    (∀ f ∈ [(2, 3), (3, 2), (5, 1)], f.1.Prime ∧ 1 ≤ f.2) ∧
+    ([(2, 3), (3, 2), (5, 1)].map Prod.fst).Nodup ∧
+    ([(2, 3), (3, 2), (5, 1)].map fun f ↦ f.1 ^ f.2).prod = 360 ∧
+    [1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 24, 30, 36, 40, 45, 60, 72, 90, 120, 180, 360].Pairwise (· ≤ ·) ∧
+    [1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 24, 30, 36, 40, 45, 60, 72, 90, 120, 180, 360].Perm ([(2, 3), (3, 2), (5, 1)].foldl (fun S f ↦
+      S.flatMap fun d ↦ (List.range (f.2 + 1)).map fun k ↦ d * f.1 ^ k) [1]) ∧
+    ([(2, 3), (3, 2), (5, 1)].map fun f ↦ f.2 + 1).prod = 24 ∧
+    ([(2, 3), (3, 2), (5, 1)].map fun f ↦ (f.1 ^ (f.2 + 1) - 1) / (f.1 - 1)).prod = 1170 ∧
+    ([(2, 3), (3, 2), (5, 1)].map fun f ↦ f.1 ^ (f.2 - 1) * (f.1 - 1)).prod = 96 := by
+  decide +kernel
+
+/-- The README's table for 8051 with `x * x + 1`: the walk, and the gcd of each difference with 8051,
+where the last is 97. The last three lines are about what the programs themselves do. They make fewer
+comparisons: 26 with 2, then 2839 and 871 with 26, and the gcd of the collected product is 97. -/
+theorem Pfactor.walk_8051 :
+    (List.range 8).map (fun i ↦ (fun x ↦ (x * x + 1) % 8051)^[i] 2) =
+      [2, 5, 26, 677, 7474, 2839, 871, 1848] ∧
+    [5 - 2, 26 - 5, 677 - 26, 7474 - 26, 7474 - 2839, 7474 - 871, 7474 - 1848].map
+      (Nat.gcd · 8051) = [1, 1, 1, 1, 1, 1, 97] ∧
+    Nat.gcd (26 - 2) 8051 = 1 ∧
+    Nat.gcd ((26 - 2) * (2839 - 26) % 8051 * (871 - 26) % 8051) 8051 = 97 ∧ 8051 = 83 * 97 := by
+  decide
+
+/-- The README's second walk: for 1517 the fifth step gives the divisor 37. -/
+theorem Pfactor.walk_1517 :
+    (List.range 6).map (fun i ↦ (fun x ↦ (x * x + 1) % 1517)^[i] 2) = [2, 5, 26, 677, 196, 492] ∧
+    [5 - 2, 26 - 5, 677 - 26, 196 - 26, 492 - 196].map (Nat.gcd · 1517) = [1, 1, 1, 1, 37] ∧
+    1517 = 37 * 41 := by
+  decide
+
+/-- The primes up to ten digits in the answers that the reference page prints. For the longer ones use the
+numbers below them: 6700416 is `2 ^ 7 * 3 * 17449`, 1000000006 is `2 * 500000003` and 1000000008 is
+`2 ^ 3 * 3 ^ 2 * 7 * 109 ^ 2 * 167`. Mathlib's tactic `primality` makes a proof from such a list. -/
+theorem Pfactor.primes_short : Nat.Prime 65537 ∧ Nat.Prime 274177 ∧ Nat.Prime 6700417 ∧
+    Nat.Prime 1000000007 ∧ Nat.Prime 1000000009 := by
+  refine ⟨by norm_num, by norm_num, ?_, ?_, ?_⟩
+  · primality (cert := .witnesses [
+      .lucas { root := 5, primeFactors := [2, 3, 17449] },
+      .lucas { root := 14, primeFactors := [2, 3, 727] }])
+  · primality (cert := .witnesses [
+      .lucas { root := 5, primeFactors := [2, 500000003] },
+      .lucas { root := 2, primeFactors := [2, 41, 148721] },
+      .lucas { root := 6, primeFactors := [2, 5, 11, 13] }])
+  · primality (cert := .witnesses [
+      .lucas { root := 13, primeFactors := [2, 3, 7, 109, 167] }])
+
+/-- The longer primes in these answers. 67280421310720 is `2 ^ 8 * 5 * 47 * 373 * 2998279`,
+100000000000030 is `2 * 5 * 13 * 29 * 547 * 48492137`, 1000000000000000000000006 is
+`2 * 7 * 29 * 2463054187192118226601`, and 2463054187192118226600 is
+`2 ^ 3 * 3 * 5 ^ 2 * 1543 * 1543067 * 1724137931`. -/
+theorem Pfactor.primes_long : Nat.Prime 67280421310721 ∧ Nat.Prime 100000000000031 ∧
+    Nat.Prime 1000000000000000000000007 := by
+  refine ⟨?_, ?_, ?_⟩
+  · primality (cert := .witnesses [
+      .lucas { root := 3, primeFactors := [2, 5, 47, 373, 2998279] },
+      .lucas { root := 3, primeFactors := [2, 3, 166571] },
+      .lucas { root := 2, primeFactors := [2, 5, 16657] },
+      .lucas { root := 5, primeFactors := [2, 3, 347] }])
+  · primality (cert := .witnesses [
+      .lucas { root := 19, primeFactors := [2, 5, 13, 29, 547, 48492137] },
+      .lucas { root := 3, primeFactors := [2, 7, 11, 78721] },
+      .lucas { root := 7, primeFactors := [2, 3, 5, 41] }])
+  · primality (cert := .witnesses [
+      .lucas { root := 5, primeFactors := [2, 7, 29, 2463054187192118226601] },
+      .lucas { root := 17, primeFactors := [2, 3, 5, 1543, 1543067, 1724137931] },
+      .lucas { root := 5, primeFactors := [2, 3, 257] },
+      .lucas { root := 2, primeFactors := [2, 7, 19, 5801] },
+      .lucas { root := 3, primeFactors := [2, 5, 29] },
+      .lucas { root := 2, primeFactors := [2, 5, 139, 1240387] },
+      .lucas { root := 2, primeFactors := [2, 3, 7, 4219] },
+      .lucas { root := 2, primeFactors := [2, 3, 19, 37] }])
+
+/-- Four answers that the reference page prints, with every factor proved prime: `2 ^ 64 - 1`,
+`2 ^ 64 + 1`, 1000000016000000063 and the 39-digit number that the programs split with an elliptic curve.
+Three of these primes are at least `100003 ^ 2`, where the programs' own verdict is not a proof: the
+larger factor of `2 ^ 64 + 1` and both factors of the last number. -/
+theorem Pfactor.printed_numbers :
+    (2 ^ 64 - 1 = 3 * 5 * 17 * 257 * 641 * 65537 * 6700417 ∧
+      ∀ p ∈ [3, 5, 17, 257, 641, 65537, 6700417], p.Prime) ∧
+    (2 ^ 64 + 1 = 274177 * 67280421310721 ∧ Nat.Prime 274177 ∧ Nat.Prime 67280421310721) ∧
+    (1000000016000000063 = 1000000007 * 1000000009 ∧
+      Nat.Prime 1000000007 ∧ Nat.Prime 1000000009) ∧
+    100000000000031000000000700000000000217 = 100000000000031 * 1000000000000000000000007 ∧
+    Nat.Prime 100000000000031 ∧ Nat.Prime 1000000000000000000000007 := by
+  obtain ⟨a, b, c, d, e⟩ := Pfactor.primes_short
+  obtain ⟨f, g, h⟩ := Pfactor.primes_long
+  refine ⟨⟨by norm_num, ?_⟩, ⟨by norm_num, b, f⟩, ⟨by norm_num, d, e⟩, by norm_num, g, h⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+  exact ⟨by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, a, c⟩
+
+/-- **Cole's number.** `2 ^ 67 - 1`, which is 147573952589676412927, is `193707721 * 761838257287`, both
+are primes, and so these two are all its prime factors. 193707720 is `2 ^ 3 * 3 ^ 3 * 5 * 67 * 2677`, and
+761838257286 is `2 * 3 ^ 2 * 29 * 67 * 2551 * 8539`. -/
+theorem Pfactor.cole : 2 ^ 67 - 1 = 193707721 * 761838257287 ∧ Nat.Prime 193707721 ∧
+    Nat.Prime 761838257287 ∧ 2 ^ 67 - 1 = 147573952589676412927 ∧
+    (2 ^ 67 - 1).primeFactorsList = [193707721, 761838257287] := by
+  have h1 : Nat.Prime 193707721 := by
+    primality (cert := .witnesses [
+      .lucas { root := 59, primeFactors := [2, 3, 5, 67, 2677] },
+      .lucas { root := 2, primeFactors := [2, 3, 223] }])
+  have h2 : Nat.Prime 761838257287 := by
+    primality (cert := .witnesses [
+      .lucas { root := 3, primeFactors := [2, 3, 29, 67, 2551, 8539] },
+      .lucas { root := 6, primeFactors := [2, 3, 5, 17] },
+      .lucas { root := 2, primeFactors := [2, 3, 1423] },
+      .lucas { root := 3, primeFactors := [2, 3, 79] }])
+  refine ⟨by norm_num, h1, h2, by norm_num, ?_⟩
+  refine ((Nat.primeFactorsList_unique (n := 2 ^ 67 - 1) (by norm_num) ?_).eq_of_pairwise
+    (le := (· ≤ ·)) (fun _ _ _ _ a b => le_antisymm a b) ?_ (Nat.primeFactorsList_sorted _).pairwise).symm
+  · simp [h1, h2]
+  · norm_num
+
+/-- A run that meets every condition of `Pfactor.factorize`, for Cole's number `2 ^ 67 - 1`, where trial
+division records nothing: one step splits it, two steps record its two primes, nothing is parked, and the
+answer is the one in the README. The test in this run is the exact one, "is prime". -/
+theorem Pfactor.run_cole : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+      (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
+      (O : List (ℕ × ℕ)) (U : List ℕ),
+    (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
+    (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
+    (∀ q, q.Prime → q ∣ 2 ^ 67 - 1 → 100000 < q) ∧ (∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) ∧
+    (F 0 = [] ∧ W 0 = (if 1 < 2 ^ 67 - 1 then [2 ^ 67 - 1] else []) ∧ K 0 = []) ∧
+    (∀ t < 3, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v]))) ∧
+    W 3 = [] ∧ (G 0 = F 3 ∧ H 0 = K 3) ∧
+    (∀ i < (F 3).length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p)) ∧
+    (B 0 = G (F 3).length ∧ C 0 = (H (F 3).length).filter (· ≠ 1)) ∧
+    (∀ t < 0, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
+    (∀ x ∈ C 0, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+    (O.Perm (B 0) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C 0) ∧
+    O = [(193707721, 1), (761838257287, 1)] ∧ U = [] := by
+  obtain ⟨h1, h2, h3, -, -⟩ := Pfactor.cole
+  obtain ⟨R, E, hR, hE, -⟩ := Pfactor.loops_exist
+  have r : R 193707721 761838257287 = 761838257287 := by rw [hR] <;> norm_num
+  have e : E 193707721 761838257287 = 0 := by rw [hE] <;> norm_num
+  refine ⟨Nat.Prime, R, E, fun t => [[], [], [(193707721, 1)], [(193707721, 1), (761838257287, 1)]].getD t [],
+    fun t => [[2 ^ 67 - 1], [193707721, 761838257287], [761838257287], []].getD t [], fun _ => [],
+    fun _ => [(193707721, 1), (761838257287, 1)], fun _ => [], fun _ => [(193707721, 1), (761838257287, 1)], fun _ => [],
+    _, _, hR, hE, ?_, fun _ h _ => h, ⟨rfl, by norm_num, rfl⟩, ?_, rfl, ⟨rfl, rfl⟩, ?_, ⟨rfl, rfl⟩,
+    by simp, by simp, ⟨List.Perm.refl _, by simp⟩, List.Perm.refl _, rfl, rfl⟩
+  · intro x hx hd
+    rw [h1] at hd
+    rcases hx.dvd_mul.1 hd with h | h
+    · rw [(Nat.prime_dvd_prime_iff_eq hx h2).1 h]; norm_num
+    · rw [(Nat.prime_dvd_prime_iff_eq hx h3).1 h]; norm_num
+  · intro t ht
+    interval_cases t
+    · refine ⟨_, [], rfl, Or.inr ⟨?_, rfl, Or.inl ⟨193707721, 761838257287, by norm_num, by norm_num, h1.symm, rfl, rfl⟩⟩⟩
+      rintro (h | h)
+      · norm_num at h
+      · rw [h1] at h
+        exact Nat.not_prime_mul h2.ne_one h3.ne_one h
+    · exact ⟨193707721, [761838257287], rfl, Or.inl ⟨Or.inr h2, by simp [e], by simp [r], rfl⟩⟩
+    · exact ⟨761838257287, [], rfl, Or.inl ⟨Or.inr h3, by simp, by simp, rfl⟩⟩
+  · intro i hi
+    have hi : i < 2 := hi
+    interval_cases i
+    · exact ⟨[], _, _, _, rfl, rfl, rfl, rfl⟩
+    · exact ⟨[(193707721, 1)], _, _, _, rfl, rfl, rfl, rfl⟩
+
+/-- Trial division on Cole's number: whatever functions meet the rules, the Python loop over the primes up
+to 100000 records nothing and returns `2 ^ 67 - 1` as the rest. -/
+theorem Pfactor.trial_cole (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
+    (hD : ∀ p ps m, D (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) :
+    D ((List.range 100001).filter Nat.Prime) (2 ^ 67 - 1) = ([], 2 ^ 67 - 1) := by
+  obtain ⟨h1, h2, h3, -, -⟩ := Pfactor.cole
+  have key : ∀ ps : List ℕ, (∀ p ∈ ps, p.Prime ∧ p ≤ 100000) →
+      D ps (2 ^ 67 - 1) = ([], 2 ^ 67 - 1) := by
+    intro ps hps
+    induction ps with
+    | nil => exact hD₀ _
+    | cons p ps ih =>
+      obtain ⟨hp, hp'⟩ := hps p (by simp)
+      have hnd : ¬ p ∣ 2 ^ 67 - 1 := by
+        intro hd
+        rw [h1] at hd
+        rcases hp.dvd_mul.1 hd with h | h
+        · have := (Nat.prime_dvd_prime_iff_eq hp h2).1 h; omega
+        · have := (Nat.prime_dvd_prime_iff_eq hp h3).1 h; omega
+      have r : R p (2 ^ 67 - 1) = 2 ^ 67 - 1 := by
+        rw [hR p _ hp.one_lt (by norm_num)]; simp only [hnd, ite_false]
+      have e : E p (2 ^ 67 - 1) = 0 := by
+        rw [hE p _ hp.one_lt (by norm_num)]; simp only [hnd, ite_false]
+      have hl : ¬ 2 ^ 67 - 1 < p * p := by
+        have : p * p ≤ 100000 * 100000 := Nat.mul_le_mul hp' hp'
+        exact not_lt.2 (this.trans (by norm_num))
+      rw [hD, r, e, ih fun q hq => hps q (by simp [hq])]
+      simp only [hl, ite_false, lt_irrefl, List.nil_append]
+  refine key _ fun p hp => ?_
+  simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hp
+  exact ⟨hp.2, by omega⟩
+
+/-- One half of the test is not enough. 70079222401 is `100057 * 700393`, has no prime divisor up to
+100000, and passes the strong test with base 2. And the test does refuse: `100003 * 100019` fails with
+base 2. -/
+theorem Pfactor.test_alone :
+    (70079222401 = 100057 * 700393 ∧ (∀ q, q.Prime → q ∣ 70079222401 → 100000 < q) ∧
+      70079222401 - 1 = 2 ^ 7 * 547493925 ∧
+      2 ^ (2 ^ 1 * 547493925) % 70079222401 = 70079222401 - 1) ∧
+    10002200057 = 100003 * 100019 ∧ 10002200057 - 1 = 2 ^ 3 * 1250275007 ∧
+    2 ^ 1250275007 % 10002200057 ≠ 1 ∧
+    ∀ t < 3, 2 ^ (2 ^ t * 1250275007) % 10002200057 ≠ 10002200057 - 1 := by
+  simp only [← Mathlib.Tactic.Primality.powMod_def]
+  refine ⟨⟨by norm_num, ?_, by norm_num, by decide +kernel⟩, by norm_num, by norm_num,
+    by decide +kernel, by decide +kernel⟩
+  · intro q hq h
+    rw [show 70079222401 = 100057 * 700393 by norm_num] at h
+    rcases hq.dvd_mul.1 h with h | h
+    · have := (Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h; omega
+    · have := (Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h; omega
+
+/-- The README's examples of Fermat's rule: the remainders for 13, 15, 21 and 341, where 341 is not prime
+and the remainder is 1 all the same; and for `2 ^ 67 - 1` the remainder is 1 with 2 and is not 1 with
+3. -/
+theorem Pfactor.fermat_examples :
+    2 ^ 12 % 13 = 1 ∧ 2 ^ 14 % 15 = 4 ∧ 2 ^ 20 % 21 = 4 ∧ 2 ^ 340 % 341 = 1 ∧ 341 = 11 * 31 ∧
+    2 ^ (2 ^ 67 - 2) % (2 ^ 67 - 1) = 1 ∧ 3 ^ (2 ^ 67 - 2) % (2 ^ 67 - 1) ≠ 1 := by
+  simp only [← Mathlib.Tactic.Primality.powMod_def]
+  decide +kernel
+
+/-- The walk on Cole's number with `x * x + 1`, in the twelve rounds from 0 to 11. Each row holds the
+round, the kept number and the product at its start, the number after the steps without comparisons, and
+the number and the product at its end. -/
+theorem Pfactor.cole_rounds : ∀ t ∈ ([(0, 2, 1, 5, 26, 24),
+      (1, 26, 24, 458330, 3275921592928522629, 133071162562136313495),
+      (2, 3275921592928522629, 133071162562136313495, 104261143123038720362, 131470498342625869106, 27834404298330690364),
+      (3, 131470498342625869106, 27834404298330690364, 100159424326156583583, 143473187612826543733, 3412558977815899802),
+      (4, 143473187612826543733, 3412558977815899802, 57599431694665105005, 52551910884178863177, 35498966973358666015),
+      (5, 52551910884178863177, 35498966973358666015, 99890036141172226070, 146849526945857701896, 134953396475798809468),
+      (6, 146849526945857701896, 134953396475798809468, 137353686757202214680, 91674305311594128434, 82897922121874008152),
+      (7, 91674305311594128434, 82897922121874008152, 122588238117915523254, 89611002079031567644, 85140687586910028820),
+      (8, 89611002079031567644, 85140687586910028820, 56266453800533274185, 129083512394672418078, 71673323696042311757),
+      (9, 129083512394672418078, 71673323696042311757, 48842605062600790897, 136754750861590713935, 86152923469996155994),
+      (10, 136754750861590713935, 86152923469996155994, 140536430040452665946, 7362185324706327286, 44067967911291241538),
+      (11, 7362185324706327286, 44067967911291241538, 78539916340234045166, 135320051579700793690, 78793083024564745221)] :
+      List (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)),
+    (fun y ↦ (y * y + 1) % 147573952589676412927)^[2 ^ t.1] t.2.1 = t.2.2.2.1 ∧
+    (fun s : ℕ × ℕ ↦ ((s.1 * s.1 + 1) % 147573952589676412927,
+        s.2 * ((t.2.1 - (s.1 * s.1 + 1) % 147573952589676412927) + ((s.1 * s.1 + 1) % 147573952589676412927 - t.2.1)) % 147573952589676412927))^[2 ^ t.1]
+      (t.2.2.2.1, t.2.2.1) = (t.2.2.2.2.1, t.2.2.2.2.2) := by
+  decide +kernel
+
+/-- Round 12 of the same walk: 4096 steps without comparisons, then 1400 comparisons, after which the gcd
+is still 1, then 100 more, after which it is 193707721. -/
+theorem Pfactor.cole_last_round :
+    (fun y ↦ (y * y + 1) % 147573952589676412927)^[2 ^ 12] 135320051579700793690 = 47628516903789010568 ∧
+    (fun s : ℕ × ℕ ↦ ((s.1 * s.1 + 1) % 147573952589676412927,
+        s.2 * ((135320051579700793690 - (s.1 * s.1 + 1) % 147573952589676412927) + ((s.1 * s.1 + 1) % 147573952589676412927 - 135320051579700793690)) % 147573952589676412927))^[1400]
+      (47628516903789010568, 78793083024564745221) = (129686812980593430516, 129121864024903631781) ∧
+    (fun s : ℕ × ℕ ↦ ((s.1 * s.1 + 1) % 147573952589676412927,
+        s.2 * ((135320051579700793690 - (s.1 * s.1 + 1) % 147573952589676412927) + ((s.1 * s.1 + 1) % 147573952589676412927 - 135320051579700793690)) % 147573952589676412927))^[100]
+      (129686812980593430516, 129121864024903631781) = (124707724147784264612, 43556635141024872177) ∧
+    Nat.gcd 129121864024903631781 147573952589676412927 = 1 ∧ Nat.gcd 43556635141024872177 147573952589676412927 = 193707721 := by
+  decide +kernel
+
+/-- A run that meets every condition of `Pfactor.rho`: whatever functions meet its rules for `2 ^ 67 - 1`,
+with `x * x + 1` and the start 2, the first gcd other than 1 is that of batch 14 of round 12, and it is
+Cole's factor 193707721. That is after 13,786 steps of the walk, as the README says. Such functions exist,
+by `Pfactor.rho_exists`. -/
+theorem Pfactor.rho_cole (Y : ℕ → ℕ) (hY₀ : Y 0 = 2)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + 1) % (2 ^ 67 - 1)) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1)
+    (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % (2 ^ 67 - 1))
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)) :
+    (∀ j' b', 100 * b' < 2 ^ j' → (j' < 12 ∨ j' = 12 ∧ b' < 14) →
+      Nat.gcd (a j' (min (100 * (b' + 1)) (2 ^ j'))) (2 ^ 67 - 1) = 1) ∧
+    Nat.gcd (a 12 (min (100 * (14 + 1)) (2 ^ 12))) (2 ^ 67 - 1) = 193707721 ∧
+    3 * 2 ^ 12 - 2 + min (100 * (14 + 1)) (2 ^ 12) = 13786 := by
+  have hm : 2 ^ 67 - 1 = 147573952589676412927 := by norm_num
+  rw [hm] at hY ha ⊢
+  have key : ∀ j x q z y q', (j, x, q, z, y, q') ∈ ([(0, 2, 1, 5, 26, 24),
+        (1, 26, 24, 458330, 3275921592928522629, 133071162562136313495),
+        (2, 3275921592928522629, 133071162562136313495, 104261143123038720362, 131470498342625869106, 27834404298330690364),
+        (3, 131470498342625869106, 27834404298330690364, 100159424326156583583, 143473187612826543733, 3412558977815899802),
+        (4, 143473187612826543733, 3412558977815899802, 57599431694665105005, 52551910884178863177, 35498966973358666015),
+        (5, 52551910884178863177, 35498966973358666015, 99890036141172226070, 146849526945857701896, 134953396475798809468),
+        (6, 146849526945857701896, 134953396475798809468, 137353686757202214680, 91674305311594128434, 82897922121874008152),
+        (7, 91674305311594128434, 82897922121874008152, 122588238117915523254, 89611002079031567644, 85140687586910028820),
+        (8, 89611002079031567644, 85140687586910028820, 56266453800533274185, 129083512394672418078, 71673323696042311757),
+        (9, 129083512394672418078, 71673323696042311757, 48842605062600790897, 136754750861590713935, 86152923469996155994),
+        (10, 136754750861590713935, 86152923469996155994, 140536430040452665946, 7362185324706327286, 44067967911291241538),
+        (11, 7362185324706327286, 44067967911291241538, 78539916340234045166, 135320051579700793690, 78793083024564745221)] :
+        List (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)) → Y (2 * 2 ^ j - 2) = x → a j 0 = q →
+      Y (2 * 2 ^ (j + 1) - 2) = y ∧ a (j + 1) 0 = q' := by
+    intro j x q z y q' ht hx hq
+    obtain ⟨h1, h2⟩ := Pfactor.cole_rounds _ ht
+    dsimp only at h1 h2
+    have hp : 1 ≤ 2 ^ j := Nat.one_le_two_pow
+    have h3 := Pfactor.rho_walk _ 1 Y hY (2 * 2 ^ j - 2) (2 ^ j)
+    rw [hx, h1, show 2 * 2 ^ j - 2 + 2 ^ j = 3 * 2 ^ j - 2 by omega] at h3
+    have h4 := Pfactor.rho_collect _ 1 Y hY d hd a ha j 0 (2 ^ j)
+    rw [hx, add_zero, ← h3, hq, h2, zero_add, Prod.mk.injEq] at h4
+    rw [ha', show 2 * 2 ^ (j + 1) - 2 = 3 * 2 ^ j - 2 + 2 ^ j by rw [pow_succ]; omega]
+    exact ⟨h4.1.symm, h4.2.symm⟩
+  have s0 : Y (2 * 2 ^ 0 - 2) = 2 := hY₀
+  obtain ⟨x1, q1⟩ := key 0 2 1 5 26
+    24 (by simp) s0 h₀
+  obtain ⟨x2, q2⟩ := key 1 26 24 458330 3275921592928522629
+    133071162562136313495 (by simp) x1 q1
+  obtain ⟨x3, q3⟩ := key 2 3275921592928522629 133071162562136313495 104261143123038720362 131470498342625869106
+    27834404298330690364 (by simp) x2 q2
+  obtain ⟨x4, q4⟩ := key 3 131470498342625869106 27834404298330690364 100159424326156583583 143473187612826543733
+    3412558977815899802 (by simp) x3 q3
+  obtain ⟨x5, q5⟩ := key 4 143473187612826543733 3412558977815899802 57599431694665105005 52551910884178863177
+    35498966973358666015 (by simp) x4 q4
+  obtain ⟨x6, q6⟩ := key 5 52551910884178863177 35498966973358666015 99890036141172226070 146849526945857701896
+    134953396475798809468 (by simp) x5 q5
+  obtain ⟨x7, q7⟩ := key 6 146849526945857701896 134953396475798809468 137353686757202214680 91674305311594128434
+    82897922121874008152 (by simp) x6 q6
+  obtain ⟨x8, q8⟩ := key 7 91674305311594128434 82897922121874008152 122588238117915523254 89611002079031567644
+    85140687586910028820 (by simp) x7 q7
+  obtain ⟨x9, q9⟩ := key 8 89611002079031567644 85140687586910028820 56266453800533274185 129083512394672418078
+    71673323696042311757 (by simp) x8 q8
+  obtain ⟨x10, q10⟩ := key 9 129083512394672418078 71673323696042311757 48842605062600790897 136754750861590713935
+    86152923469996155994 (by simp) x9 q9
+  obtain ⟨x11, q11⟩ := key 10 136754750861590713935 86152923469996155994 140536430040452665946 7362185324706327286
+    44067967911291241538 (by simp) x10 q10
+  obtain ⟨x12, q12⟩ := key 11 7362185324706327286 44067967911291241538 78539916340234045166 135320051579700793690
+    78793083024564745221 (by simp) x11 q11
+  obtain ⟨l1, l2, l3, l4, l5⟩ := Pfactor.cole_last_round
+  have w1 := Pfactor.rho_walk _ 1 Y hY (2 * 2 ^ 12 - 2) (2 ^ 12)
+  rw [x12, l1, show 2 * 2 ^ 12 - 2 + 2 ^ 12 = 3 * 2 ^ 12 - 2 by norm_num] at w1
+  have w2 := Pfactor.rho_collect _ 1 Y hY d hd a ha 12 0 1400
+  rw [x12, add_zero, ← w1, q12, l2, zero_add, Prod.mk.injEq] at w2
+  have w3 := Pfactor.rho_collect _ 1 Y hY d hd a ha 12 1400 100
+  rw [x12, ← w2.1, ← w2.2, l3, Prod.mk.injEq] at w3
+  have e1 := (Pfactor.rounds _ d a h₀ ha ha' 12 1400).1 (by rw [← w2.2]; exact l4)
+  refine ⟨?_, ?_, by norm_num⟩
+  · rintro j b hb h
+    refine (Pfactor.rounds _ d a h₀ ha ha' j _).2 ⟨fun i i1 i2 => ?_, fun j' hj' => ?_⟩
+    · rcases h with h | ⟨rfl, h⟩
+      · exact e1.2 j h i i1 (i2.trans (min_le_right _ _))
+      · exact e1.1 i i1 (by have := i2.trans (min_le_left _ _); omega)
+    · exact e1.2 j' (by omega)
+  · rw [show min (100 * (14 + 1)) (2 ^ 12) = 1400 + 100 by norm_num, ← w3.2]
+    exact l5

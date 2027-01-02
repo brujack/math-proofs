@@ -1,4 +1,4 @@
-"""Real runs of the Rust program with eight threads, logged and compared with the conditions of MaxClique.threads.
+"""Real runs of the Rust program with eight threads, logged and compared with the conditions of MaxClique.threads and stopped.
 
 Usage: python3 real-threads.py.txt <path of a math checkout> <new directory>
 Takes the crate clique-rs at a named commit into the new directory, adds lines that write down what the threads do (the
@@ -9,6 +9,7 @@ calls, on random graphs: runs to the end, and runs that are stopped at some look
        moment, or had no candidate left and was offered, or came up;
   hO   every offer is the path of a branch of a pair that came up;
   hM   the best set at the end is the one that the offers give, in the order of the lock;
+  for every run, stopped ones included: hM, hD and hO, the conditions of MaxClique.stopped, and what it claims;
   last the pass after a stopped run is MaxClique.grown, and the verdict is right.
 Every run has its own interleaving, so the numbers in the output differ from run to run. Needs cargo."""
 import random
@@ -215,6 +216,14 @@ def check(old, lines, finished):
                 count("proven by the last pass")
     else:
         assert printed == after and proven, "hM"
+    # MaxClique.stopped: what is claimed after every offer, whether the run was stopped or not.
+    assert w <= bound
+    held = tuple(seed)
+    for x in [(), *offers]:
+        held = x if len(x) > len(held) else held
+        assert all(v in adj[u] for u, v in combinations(held, 2)) and len(set(held)) == len(held)
+    if not finished:
+        count("runs with a clock that meet the conditions of MaxClique.stopped")
     assert len(printed) <= bound and (len(printed) == w or not proven)
     count("runs to the end" if finished else "runs stopped or stoppable")
 

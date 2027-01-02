@@ -1,1 +1,1 @@
-52 theorems with conditions, each matched; 18 without
+54 theorems with conditions, each matched; 18 without

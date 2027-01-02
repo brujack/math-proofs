@@ -368,13 +368,14 @@ theorem MaxClique.tree_bound (H : SimpleGraph ℕ) [DecidableRel H.Adj] (Q : Lis
     (hsC : ∀ u ∈ s, u ∈ C) : R.length + s.card ≤ w := by
   sorry
 
-/-- The search with any number of threads, in any order of the work, when it has ended. `D R C` says
-that the path `R` with the candidates `C` came up, `O` lists the offers in the order in which they are
-taken under the lock, and `M j` is the best set after `j` of them. Suppose that the root came up, that
-only branches of the search came up, and that each branch was refused by the colour test against the
-best set at some moment, or offered because no candidate was left, or came up itself. Then the last best
-set, in the old numbers, is a clique of the graph, and no clique is larger. That the Rust program does
-what these conditions say was read in its code and tested; it is not proved. -/
+/-- The search with any number of threads, in any order of the work, run to its end, not stopped by
+the clock; `stopped` is about a run that the clock stops. `D R C` says that the path `R` with the
+candidates `C` came up, `O` lists the offers in the order in which they are taken under the lock,
+and `M j` is the best set after `j` of them. Suppose that the root came up, that only branches of
+the search came up, and that each branch was refused by the colour test against the best set at some
+moment, or offered because no candidate was left, or came up itself. Then the last best set, in the
+old numbers, is a clique of the graph, and no clique is larger. That the Rust program does what
+these conditions say was read in its code and tested; it is not proved. -/
 theorem MaxClique.threads (n : ℕ) (G H : SimpleGraph ℕ) [DecidableRel H.Adj] (m : ℕ → ℕ)
     (Z Q : List ℕ → List ℕ) (K : ℕ → List ℕ → List (ℕ × ℕ)) (D : List ℕ → List ℕ → Prop)
     (O : List (List ℕ)) (M : ℕ → List ℕ)
@@ -423,6 +424,43 @@ theorem MaxClique.grown (n : ℕ) (G : SimpleGraph ℕ) [DecidableRel G.Adj] (x 
       (∀ v < n, v ∉ E → ∃ w ∈ E, ¬G.Adj v w) ∧
       ∀ r, (∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ r) → E.length = r →
         ∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ E.length := by
+  sorry
+
+/-- The search with any number of threads, stopped by the clock or ended. This is the usual end of a
+run on a hard graph: as it is called without options, the program uses all threads and stops after
+60 seconds. `D`, `O` and `M` are as in `threads`, but a branch may be missing, and nothing is asked
+about the root. After any number `j` of offers the best set, in the old numbers, is a clique of the
+graph, and no clique is larger than the number of colours at the root, the figure behind `at most`.
+`x` is this set in any order and `E` what the last pass makes of it. `E` is a clique too, and when
+its size is that number of colours, which is when the program says `proven optimal` after a stop, no
+clique is larger. That the Rust program does what these conditions say was read in its code and
+tested; it is not proved. -/
+theorem MaxClique.stopped (n : ℕ) (G H : SimpleGraph ℕ) [DecidableRel G.Adj]
+    [DecidableRel H.Adj] (m : ℕ → ℕ) (Z Q : List ℕ → List ℕ) (K : ℕ → List ℕ → List (ℕ × ℕ)) (D : List ℕ → List ℕ → Prop)
+    (O : List (List ℕ)) (M : ℕ → List ℕ)
+    (hm : ∀ u < n, m u < n) (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+    (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v)))
+    (hZ₀ : Z [] = []) (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+    (hQ₀ : Q [] = []) (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+    (hK₀ : ∀ c, K c [] = [])
+    (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+    (hM : ∀ j, M j =
+      (O.take j).foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n)))
+    (hD : ∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+      ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+        C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)
+    (hO : ∀ x ∈ O, ∃ R C A v c B, D R C ∧ K 0 C = A ++ (v, c) :: B ∧ x = R ++ [v])
+    (j : ℕ) (x E : List ℕ)
+    (hx : x.Perm ((M j).map m))
+    (hE : E = (List.range n).foldl
+      (fun l v => if !x.contains v && l.all fun w => G.Adj v w then l ++ [v] else l) x) :
+    (G.IsNClique (M j).length ((M j).map m).toFinset ∧ ∀ v ∈ (M j).map m, v < n) ∧
+    (∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) →
+        s.card ≤ ((K 0 (List.range n)).getLast?.map Prod.snd).getD 0) ∧
+    G.IsNClique E.length E.toFinset ∧ (∀ v ∈ E, v < n) ∧
+    (E.length = ((K 0 (List.range n)).getLast?.map Prod.snd).getD 0 →
+      ∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ E.length) := by
   sorry
 
 /-- The loop that makes the new numbering goes from the last number down and each time takes a
@@ -743,8 +781,9 @@ theorem MaxClique.boxes_in_rows (n : ℕ) (hn : 1 ≤ n) :
         ∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j := by
   sorry
 
-/-- In dimension 1 the guess is right: when intervals of length 1 fill the line, two of them share
-an end. -/
+/-- In dimension 1 the guess is right for half-open intervals: when half-open intervals of length 1
+hold every point of the line exactly once, two of them lie end to end. Nothing is said here about
+fillings with closed intervals. -/
 theorem MaxClique.keller_line (T : Set (Fin 1 → ℝ))
     (hT : ∀ x : Fin 1 → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1) :
     ∃ t ∈ T, ∃ t' ∈ T, ∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j := by
@@ -1000,11 +1039,21 @@ theorem MaxClique.keller_from_eight (n : ℕ) (hn : 8 ≤ n) (K : SimpleGraph (F
 of cubes with side 1; the cube of `t` has the points `x` with `t i ≤ x i < t i + 1` for every `i`.
 Every point of the space is in exactly one of these cubes, and no two of them share a whole face:
 there are no two corners that differ by 1 in one place and agree in all others.
-`MaxClique.closed_of_half` gives the familiar form with closed cubes, and `MaxClique.facet_iff` says
-that two closed cubes share a whole face exactly in this case. This is known mathematics, and
-Gallicchio, Codel, Avigad and Heule proved it in Lean before, as a part of their verification for
-all dimensions (ITP 2026). -/
+`MaxClique.closed_false` is the same in the familiar form with closed cubes, by
+`MaxClique.closed_of_half` and `MaxClique.facet_iff`. This is known mathematics, and Gallicchio,
+Codel, Avigad and Heule proved it in Lean before, as a part of their verification for all dimensions
+(ITP 2026). -/
 theorem MaxClique.keller_false (n : ℕ) (hn : 8 ≤ n) :
     ∃ T : Set (Fin n → ℝ), (∀ x : Fin n → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1) ∧
       ∀ t ∈ T, ∀ t' ∈ T, ¬∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j := by
+  sorry
+
+/-- The same in the familiar form, with closed cubes: in every dimension from 8 on there is a set
+`T` of lowest corners so that the closed cubes with side 1 cover the space, no two different ones
+have an inner point in common, and what two of them have in common is never a whole face. -/
+theorem MaxClique.closed_false (n : ℕ) (hn : 8 ≤ n) : ∃ T : Set (Fin n → ℝ),
+    (⋃ t ∈ T, Set.Icc t (t + 1)) = Set.univ ∧
+    (∀ t ∈ T, ∀ t' ∈ T, t ≠ t' → Disjoint (interior (Set.Icc t (t + 1))) (interior (Set.Icc t' (t' + 1)))) ∧
+    ∀ t ∈ T, ∀ t' ∈ T, ¬∃ i, Set.Icc t (t+1) ∩ Set.Icc t' (t'+1) = {x ∈ Set.Icc t (t+1) | x i = t i} ∨
+         Set.Icc t (t+1) ∩ Set.Icc t' (t'+1) = {x ∈ Set.Icc t (t+1) | x i = t i + 1} := by
   sorry

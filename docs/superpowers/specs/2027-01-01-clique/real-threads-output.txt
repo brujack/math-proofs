@@ -1,14 +1,15 @@
-   4874 branches offered
-1869366 branches refused
- 111768 branches refused against an older best set
- 155102 branches that came up
-     18 grown by the last pass
+   5315 branches offered
+1844747 branches refused
+ 107467 branches refused against an older best set
+ 153541 branches that came up
+     24 grown by the last pass
  123082 no search was needed
-      6 offers that came too late
-     17 proven by the last pass
+      2 offers that came too late
+     22 proven by the last pass
     616 refused: a log without one line 'came'
     312 refused: a log without one line 'offer'
   69982 runs stopped or stoppable
     616 runs to the end
-  32540 stopped, not proven before the last pass
+  69982 runs with a clock that meet the conditions of MaxClique.stopped
+  32229 stopped, not proven before the last pass
 all runs meet the conditions

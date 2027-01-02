@@ -1,4 +1,4 @@
-/- Evidence for the spec, not a part of the library. For each of the 52 theorems of `skeleton.lean.txt` that has
+/- Evidence for the spec, not a part of the library. For each of the 54 theorems of `skeleton.lean.txt` that has
 conditions, `met_<name>` is the theorem with the conclusion `False`, denied: so its conditions can hold together. The
 witnesses have real sizes: 4,096 vertices, the most that the Rust program takes, and the dice with 8 and 9 spots.
 At the end Lean compares each `met_<name>` with its theorem and stops with an error when one is missing or has other
@@ -569,6 +569,50 @@ theorem met_grown :
   let i : DecidableRel joined.Adj := Classical.decRel _
   exact no (n := 4096) (G := joined) (x := [1, 2]) (E := _) (hx := (by simpa using pair_joined (by simp) (by simp) (by decide))) (hxn := (by simp)) (hE := rfl)
 
+theorem met_stopped :
+    ¬ ∀ (n : ℕ)
+      (G H : SimpleGraph ℕ)
+      [DecidableRel G.Adj]
+      [DecidableRel H.Adj]
+      (m : ℕ → ℕ)
+      (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (D : List ℕ → List ℕ → Prop)
+      (O : List (List ℕ))
+      (M : ℕ → List ℕ)
+      (hm : ∀ u < n, m u < n)
+      (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+      (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v)))
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hM : ∀ j, M j =
+      (O.take j).foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n)))
+      (hD : ∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+      ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+        C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)
+      (hO : ∀ x ∈ O, ∃ R C A v c B, D R C ∧ K 0 C = A ++ (v, c) :: B ∧ x = R ++ [v])
+      (j : ℕ)
+      (x E : List ℕ)
+      (hx : x.Perm ((M j).map m))
+      (hE : E = (List.range n).foldl
+      (fun l v => if !x.contains v && l.all fun w => G.Adj v w then l ++ [v] else l) x), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  let g : DecidableRel joined.Adj := Classical.decRel _
+  exact no (n := 4096) (G := joined) (H := H) (m := m) (Z := Z) (Q := Q) (K := K) (D := D) (O := O) (M := M) (hm := hm) (hm' := hm') (hH := hH) (hZ₀ := hZ₀) (hZ := hZ) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hM := hM) (hD := hD) (hO := hO) (j := O.length) (x := ((M O.length).map m)) (E := _) (hx := (List.Perm.refl _)) (hE := rfl)
+
 theorem met_renumbering :
     ¬ ∀ (n : ℕ)
       (m : ℕ → ℕ)
@@ -954,6 +998,12 @@ theorem met_keller_from_eight :
   exact no (n := 9) (hn := (by norm_num)) (K := K) (hK := hK)
 
 theorem met_keller_false :
+    ¬ ∀ (n : ℕ)
+      (hn : 8 ≤ n), False := by
+  intro no
+  exact no (n := 9) (hn := (by norm_num))
+
+theorem met_closed_false :
     ¬ ∀ (n : ℕ)
       (hn : 8 ≤ n), False := by
   intro no

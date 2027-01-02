@@ -2416,7 +2416,7 @@ class RealTreeStructureTests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = cpr.main(["--stage", "1"])
         self.assertEqual(
-            (code, out.getvalue()), (0, "7 projects checked, 0 cells resolved\n")
+            (code, out.getvalue()), (0, "8 projects checked, 0 cells resolved\n")
         )
 
 

@@ -1,0 +1,346 @@
+"""Compare the statements of skeleton.lean.txt with the real sq programs.
+
+Run: python3 check.py.txt <math checkout> <rustc>
+Standard library only. Reads the programs with `git show` at the commit below, compiles the real
+lib.rs with rust-driver.rs.txt in a temporary directory, and writes nothing else.
+Each comparison is counted where it is made, and the counts are compared with EXPECTED.
+"""
+import math, pathlib, subprocess, sys, tempfile, types
+
+if len(sys.argv) != 3:
+    sys.exit("usage: python3 check.py.txt <math checkout> <rustc>")
+REPO, RUSTC = sys.argv[1:]
+COMMIT = "3f301890"
+HERE = pathlib.Path(__file__).resolve().parent
+W = 2**64
+counts = {}
+
+
+def need(ok, kind, what=""):
+    if not ok:
+        sys.exit(f"FAIL {kind}: {what}")
+    counts[kind] = counts.get(kind, 0) + 1
+
+
+def show(path):
+    return subprocess.run(["git", "-C", REPO, "show", f"{COMMIT}:{path}"],
+                          check=True, capture_output=True, text=True).stdout
+
+
+def load_python():
+    stub = types.ModuleType("save_file")
+    stub.CannotWrite, stub.whole_file = OSError, None
+    sys.modules["save_file"] = stub
+    mod = types.ModuleType("sq_real")
+    exec(compile(show("sq/sq.py"), "sq.py", "exec"), mod.__dict__)
+    return mod.generate_squares
+
+
+def multiplications(digits):
+    """The real generator of sq.py with each `k * k` counted."""
+    source = show("sq/sq.py")
+    if source.count("k * k") < 2:
+        sys.exit("FAIL: sq.py has changed")
+    used = [0]
+
+    def mul(a, b):
+        used[0] += 1
+        return a * b
+
+    space = {"mul": mul}
+    start = source.index("def generate_squares")
+    body = source[start:source.index("SMOKE_SIZE")]
+    exec(body.replace("k * k", "mul(k, k)"), space)
+    for _ in space["generate_squares"](digits):
+        pass
+    return used[0]
+
+
+def run_rust(args, checks, word="u64"):
+    with tempfile.TemporaryDirectory() as tmp:
+        t = pathlib.Path(tmp)
+        (t / "lib.rs").write_text(show("sq/sq-rs/src/lib.rs").replace("u64", word))
+        (t / "main.rs").write_text((HERE / "rust-driver.rs.txt").read_text())
+        subprocess.run([RUSTC, "--edition", "2024", "-O", "-A", "warnings",
+                        "-C", f"overflow-checks={checks}", "-o", str(t / "sq"), str(t / "main.rs")],
+                       check=True, cwd=tmp)
+        return subprocess.run([str(t / "sq"), *map(str, args)], capture_output=True, text=True)
+
+
+# The hypotheses of the headlines, as steps. `s` is the loop with whole numbers, `u` the one with words.
+def step_s(st, limit):
+    k, out, c = st
+    return (k + 1, out + [(k * k, k)], c + 1) if k * k < limit else st
+
+
+def step_u(st, limit, W=W):
+    k, out, c = st
+    if k * k < W and k * k < limit % W:
+        return ((k + 1) % W, out + [(k * k, k)], (c + 1) % W)
+    return st
+
+
+def run(step, d, start=(1, [], 0)):
+    """All states up to two rounds past the stop, and the stopping round T."""
+    states, limit = [start], 10**d
+    while True:
+        new = step(states[-1], limit)
+        if new == states[-1]:
+            return states + [new, new], len(states) - 1
+        states.append(new)
+
+
+def wheels(n, start=(2, 1, 0), corner_first=True):
+    a, b, c = start
+    shown = []
+    for _ in range(n):
+        if corner_first:
+            a, b, c = a, b + a, c + b
+        else:
+            b += a
+            c += b
+        shown.append((c, _ + 1))
+    return shown
+
+
+def text(out):
+    return "".join(f"{m} | {r}\n" for m, r in out)
+
+
+def characters(out):
+    """The characters as Sq.the_file gives them: digits by repeated division, the highest first."""
+    def digits(n):
+        low = []
+        while n:
+            low.append("0123456789"[n % 10])
+            n //= 10
+        return low[::-1]
+    return [c for k in range(1, out + 1)
+            for c in digits(k * k) + [" ", "|", " "] + digits(k) + ["\n"]]
+
+
+def headlines(d, states, T):
+    """The conclusions of run, last_line, three_ways for a finished run. Returns the failed ones."""
+    bad = set()
+    limit = 10**d
+    k, out, c = states[T]
+    last = math.isqrt(limit - 1)
+    if not all(st[0] ** 2 < limit for st in states[:T]) or k * k < limit:
+        bad.add("run")
+    # every pair (m, r) with m, r in a box that reaches past the limit
+    want = {(m, math.isqrt(m)) for m in range(1, min(limit * 3, 30_000))
+            if math.isqrt(m) ** 2 == m and len(str(m)) <= d}
+    got = [p for p in out if p[0] < 30_000]
+    if set(got) != want or not all(r * r == m and 0 < m and len(str(m)) <= d for m, r in out):
+        bad.add("run")
+    if not all(a[0] < b[0] for a, b in zip(out, out[1:])) or c != len(out):
+        bad.add("run")
+    if d % 2 == 0 and d > 0:
+        e = 10 ** (d // 2) - 1
+        if c != e or not out or out[0] != (1, 1) or out[-1] != (e * e, e):
+            bad.add("last_line")
+    if out != wheels(last):
+        bad.add("adding")
+    if d <= 5 and out != [(m, math.isqrt(m)) for m in range(1, limit) if math.isqrt(m) ** 2 == m]:
+        bad.add("asking")
+    if list(text(out)) != characters(last):
+        bad.add("characters")
+    n = last
+    formula = (sum(max(0, n - math.isqrt(10**j - 1)) for j in range(d))
+               + sum(max(0, n - (10**j - 1)) for j in range(d)) + 4 * n)
+    if len(text(out).encode()) != formula:
+        bad.add("size_formula")
+    return bad
+
+
+# 1. The real programs against the loops, digit limits 0 to 7 and 10.
+py = load_python()
+LIMITS = list(range(8))
+rust = run_rust(LIMITS + [10, 64, 100], "off")
+need(rust.returncode == 0, "rust ran", rust.stderr)
+blocks = {}
+for line in rust.stdout.splitlines(keepends=True):
+    if line.startswith("# "):
+        d, c, size = map(int, line[2:].split())
+        blocks[d] = [c, size, []]
+    else:
+        blocks[d][2].append(line)
+for d in LIMITS:
+    states, T = run(step_s, d)
+    ustates, _ = run(step_u, d)
+    need(states == ustates, "words equals run", d)
+    need(not headlines(d, states, T), "headlines hold", d)
+    need(list(py(d)) == states[T][1], "real Python", d)
+    need("".join(blocks[d][2]) == text(states[T][1]) and blocks[d][0] == states[T][2],
+         "real Rust", d)
+# d = 10 without storing every state
+real = list(py(10))
+need(len(real) == 99999 and real[0] == (1, 1) and real[-1] == (9999800001, 99999), "ten digits")
+need(len(text(real).encode()) == 1842635 == blocks[10][1], "file size")
+need(blocks[10][0] == 99999 and "".join(blocks[10][2]) == text(real), "ten digits, Rust")
+need(wheels(99999) == real, "ten digits, wheels")
+need("".join(characters(99999)) == text(real), "ten digits, characters")
+need(multiplications(10) == 199_999, "multiplications in Python")
+need(real[:99998][-1] == (9999600004, 99998) and 99999**2 < 10**10, "one round short")
+for d in LIMITS:
+    states, T = run(step_s, d)
+    if T:
+        need(bool(headlines(d, states, T - 1)), "one round short", d)
+
+# 2. Words: 19 digits fit, 20 do not; 10^d is 0 modulo 2^64 from d = 64 on.
+for d in range(40):
+    need((10**d < W) == (d <= 19), "word limit", d)
+for d in range(20):
+    for k in (math.isqrt(10**d - 1), math.isqrt(10**d - 1) + 1):
+        need(k * k < W, "products fit", d)
+need(10**20 % W == 7766279631452241920 and len(str(9999999999**2)) == 20, "twenty digits")
+need(9999999999**2 >= W, "twenty digits")
+need(blocks[64][0] == 0 == blocks[100][0], "Rust, wrapped limit 0")
+need(run_rust([20], "on").returncode != 0, "Rust with overflow checks stops at 20 digits")
+
+# No run that fits in a minute reaches 2^64. So the same source is compiled with small words, and
+# the loop of Sq.words is run with the size of those words, for limits that fit and that do not.
+for word, size in (("u8", 2**8), ("u16", 2**16)):
+    res = run_rust(range(20), "off", word)
+    need(res.returncode == 0, "small words ran", res.stderr)
+    parts = {}
+    for line in res.stdout.splitlines(keepends=True):
+        if line.startswith("# "):
+            d, c, _ = map(int, line[2:].split())
+            parts[d] = [c, []]
+        else:
+            parts[d][1].append(line)
+    for d in range(20):
+        states, T = run(lambda st, lim: step_u(st, lim, size), d)
+        need("".join(parts[d][1]) == text(states[T][1]) and parts[d][0] == states[T][2],
+             "small words equal the loop", (word, d))
+        if d < 7:
+            whole, T2 = run(step_s, d)
+            need((states[T] == whole[T2]) == (10**d < size),
+                 "small words: right exactly when the limit fits", (word, d))
+
+# 3. Cubes.
+v = (6, 6, 1, 0)
+for n in range(2000):
+    g = (n + 1) ** 3 - n**3
+    need(v == (6, (n + 2) ** 3 - (n + 1) ** 3 - g, g, n**3), "cubes", n)
+    v = (v[0], v[1] + v[0], v[2] + v[1], v[3] + v[2])
+
+# 4. Side statements.
+for m in range(1, 20000):
+    for d in range(7):
+        need((m < 10**d) == (len(str(m)) <= d), "digit test", m)
+for d in range(12):
+    for k in range(400):
+        need((k * k < 10**d) == (k <= math.isqrt(10**d - 1)), "root below")
+for n, a in ((1, 3), (5, 316), (7, 3162), (10, 99999)):
+    need(math.isqrt(10**n - 1) == a, "small roots")
+for m in range(12):
+    need(10 ** (2 * m) - 1 == (10**m + 1) * (10**m - 1), "share")
+
+# 5. Wrong variants: each must break a headline at some digit limit, and the named one.
+def v_le(st, lim):
+    k, o, c = st
+    return (k + 1, o + [(k * k, k)], c + 1) if k * k <= lim else st
+def v_early(st, lim):
+    k, o, c = st
+    return (k + 1, o + [(k * k, k)], c + 1) if (k + 1) ** 2 < lim else st
+def v_front(st, lim):
+    k, o, c = st
+    return (k + 1, [(k * k, k)] + o, c + 1) if k * k < lim else st
+def v_skip(st, lim):
+    k, o, c = st
+    return (k + 2, o + [(k * k, k)], c + 1) if k * k < lim else st
+def v_twice(st, lim):
+    k, o, c = st
+    return (k + 1, o + [(k * k, k)] * 2, c + 2) if k * k < lim else st
+def v_swap(st, lim):
+    k, o, c = st
+    return (k + 1, o + [(k, k * k)], c + 1) if k * k < lim else st
+wrong = {"test <=": (v_le, (1, [], 0)), "stops one early": (v_early, (1, [], 0)),
+         "backwards": (v_front, (1, [], 0)), "skips roots": (v_skip, (1, [], 0)),
+         "each twice": (v_twice, (1, [], 0)), "pair swapped": (v_swap, (1, [], 0)),
+         "starts at 0": (step_s, (0, [], 0)), "starts at 2": (step_s, (2, [], 0)),
+         "count starts at 1": (step_s, (1, [], 1))}
+for name, (step, start) in wrong.items():
+    found = {}
+    for d in range(1, 5):
+        states, T = run(step, d, start)
+        for h in headlines(d, states, T):
+            found.setdefault(h, d)
+    need("run" in found, "wrong loop caught by run", f"{name}: {found}")
+squares = [(n * n, n) for n in range(1, 50)]
+need(wheels(49, (2, 1, 0)) == squares, "wheels right")
+for start in ((1, 1, 0), (2, 0, 0), (2, 1, 1), (2, 3, 0)):
+    need(wheels(49, start) != squares, "wrong wheels caught")
+need(wheels(49, corner_first=False) != squares, "wrong wheels caught")
+# An unfinished run must fail the stopping test.
+states, T = run(step_s, 4)
+for t in range(T):
+    need("run" in headlines(4, states, t), "unfinished run caught", t)
+
+EXPECTED = {
+    "rust ran": 1,
+    "words equals run": 8,
+    "headlines hold": 8,
+    "real Python": 8,
+    "real Rust": 8,
+    "ten digits": 1,
+    "file size": 1,
+    "ten digits, Rust": 1,
+    "ten digits, wheels": 1,
+    "ten digits, characters": 1,
+    "multiplications in Python": 1,
+    "one round short": 8,
+    "word limit": 40,
+    "products fit": 40,
+    "twenty digits": 2,
+    "Rust, wrapped limit 0": 1,
+    "Rust with overflow checks stops at 20 digits": 1,
+    "small words ran": 2,
+    "small words equal the loop": 40,
+    "small words: right exactly when the limit fits": 14,
+    "cubes": 2000,
+    "digit test": 139993,
+    "root below": 4800,
+    "small roots": 4,
+    "share": 12,
+    "wrong loop caught by run": 9,
+    "wheels right": 1,
+    "wrong wheels caught": 5,
+    "unfinished run caught": 99,
+    "rust ran": 1,
+    "words equals run": 8,
+    "headlines hold": 8,
+    "real Python": 8,
+    "real Rust": 8,
+    "ten digits": 1,
+    "file size": 1,
+    "ten digits, Rust": 1,
+    "ten digits, wheels": 1,
+    "ten digits, characters": 1,
+    "multiplications in Python": 1,
+    "one round short": 8,
+    "word limit": 40,
+    "products fit": 40,
+    "twenty digits": 2,
+    "Rust, wrapped limit 0": 1,
+    "Rust with overflow checks stops at 20 digits": 1,
+    "small words ran": 2,
+    "small words equal the loop": 40,
+    "small words: right exactly when the limit fits": 14,
+    "cubes": 2000,
+    "digit test": 139993,
+    "root below": 4800,
+    "small roots": 4,
+    "share": 12,
+    "wrong loop caught by run": 9,
+    "wheels right": 1,
+    "wrong wheels caught": 5,
+    "unfinished run caught": 99,
+}
+for kind, n in counts.items():
+    print(f"{n:7d}  {kind}")
+if counts != EXPECTED:
+    sys.exit(f"FAIL: counts differ from the expected ones: {set(counts.items()) ^ set(EXPECTED.items())}")
+print("failures: 0")

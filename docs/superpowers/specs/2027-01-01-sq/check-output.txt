@@ -1,0 +1,30 @@
+      1  rust ran
+      8  words equals run
+      8  headlines hold
+      8  real Python
+      8  real Rust
+      1  ten digits
+      1  file size
+      1  ten digits, Rust
+      1  ten digits, wheels
+      1  ten digits, characters
+      1  multiplications in Python
+      8  one round short
+     40  word limit
+     40  products fit
+      2  twenty digits
+      1  Rust, wrapped limit 0
+      1  Rust with overflow checks stops at 20 digits
+      2  small words ran
+     40  small words equal the loop
+     14  small words: right exactly when the limit fits
+   2000  cubes
+ 139993  digit test
+   4800  root below
+      4  small roots
+     12  share
+      9  wrong loop caught by run
+      1  wheels right
+      5  wrong wheels caught
+     99  unfinished run caught
+failures: 0

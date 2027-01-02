@@ -1,7 +1,8 @@
 # mertens: a sum of 1, 0 and -1 over all numbers up to x, without adding every term
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve all four: the mertens and primepi specs, the collatz and amicable designs, and the worker's weekly limit going from $100 to $200?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the line for y, the fast way, the two sieves, the walk and the Rust pieces.
 
 ## Problem
@@ -257,22 +258,19 @@ Reviewed at commit: `7199a4d` (the first draft, with 68 statements; a local comm
 Finding: no headline is false. (1) The README's rows from 10^8 to 10^13 come from the Rust walk, which has another rule than Python's, and its theorem was only a side theorem. (2) The skeleton turned off the warning about unused variables for the whole file. (3) `Mertens.all_pieces` and `Mertens.walk_no_steps` add nothing. The reviewer also compiled the real `fast.rs`, `sieve.rs` and `walk.rs` and found them equal to the formulas.
 Assumption: that the worker can close `Mertens.pieces` and `Mertens.walk_pieces` from the skeleton alone.
 Changes: (1) `Mertens.walk_pieces` is the seventh headline; (2) the warning is on, eight variables in three statements are renamed, and the other five options are gone too, because the draft needs none; (3) both are deleted. The Verification section reports the run of the Rust files in place of the sentence that Rust was not run.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: `Mertens.pieces` and `Mertens.walk_pieces` can be proved from the steps above them; the reviewer did both, in 84 lines each and without a helper. (1) `Mertens.pieces` does not need `u` to be at least the root of x, and section 5 said that the counterexamples of `Mertens.fast` stand for it. (2) `Mertens.table_enough` stood below `Mertens.fast`, which needs it. (3) The docstrings of `Mertens.forty` and `Mertens.hundred` named a way that the statements do not speak of. (4) The fences, M, S and the line for y were used before they were explained.
 Assumption: that the hand reading of Rust's `mertens_with` and of its batch walk matches the code. The Goal-Fit reviewer's run of the real files then confirmed it.
 Changes: (1) the condition is gone, the scores are asked for up to the larger of `u` and x/(u + 1), section 5 is corrected, and `Mertens.pieces_short_table` is new; (2) it stands above `Mertens.cut`; (3) both say only the value; (4) the title and the Problem section are rewritten.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. (1) As (1) of Ergonomics, with a proof without the condition. (2) As (3) of Ergonomics. (3) N1 said that no theorem claims anything about the threads, and R7 asks for `Mertens.tasks`. (4) `check.py.txt` never ran the hypotheses of `Mertens.walk`, `Mertens.walk_pieces` and `Mertens.pieces`, and a loop without cases would have passed.
 Assumption: the same as Ergonomics.
 Changes: (1) and (2) as above; (3) N1 is reworded; (4) the script runs them, and has a least number of cases for every kind of check.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -287,7 +285,7 @@ Report: [round1.md](2027-01-01-mertens-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | R12 asks for the check script, the changes to the Rust files, the comparison scripts and their output | unjudged | |
-| F1.2 | Fixed | section 5 and R9 have the three wrong sums, calculated again by the author | unjudged | |
+| F1.1 | Fixed | R12 asks for the check script, the changes to the Rust files, the comparison scripts and their output | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | section 5 and R9 have the three wrong sums, calculated again by the author | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

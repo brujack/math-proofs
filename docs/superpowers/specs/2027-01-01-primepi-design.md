@@ -1,7 +1,8 @@
 # primepi: four ways to count primes without listing them
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve all four: the mertens and primepi specs, the collatz and amicable designs, and the worker's weekly limit going from $100 to $200?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the four methods `legendre`, `meissel`, `table` and `lmo` of the programs, each proved to give the number of primes up to x.
 
 ## Problem
@@ -252,22 +253,19 @@ Reviewed at commit: `3675c720` (the first draft, with 41 statements)
 Finding: worth proving; no headline is false. (1) `Primepi.lmo` stated each count of a leaf as a finished one, but the program keeps a running count, which is right only when the quotients never fall. With the loop over `m` turned round the program says 38 for x = 125, and with `start = u` it says 31, where 30 is right; the theorem held all the same. (2) `Primepi.meissel` is Legendre's formula with the lookup rule and not Meissel's formula of 1870, and the spec credited it to him.
 Assumption: that the worker can close `Primepi.leaves_step`.
 Changes: (1) the headline itself now carries the running count, with the program's `seen` and `start` and its order of the leaves; `Primepi.running_split`, `Primepi.running`, `Primepi.small_rise`, `Primepi.large_rise`, `Primepi.small_run` and `Primepi.large_run` are the steps to it, `Primepi.running_falls` shows that the order matters, and sections 2, 4 and 6 say what is covered. (2) Section 4, R7, the docstring and the project README.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: the reviewer proved `Primepi.lmo` (39 lines), `Primepi.table`, `Primepi.leaves_step` (106 lines) and eight more from the skeleton alone, without a helper. (1) "The lists are filled rightly" was listed as not covered, but the two lists of `table` are proved entry by entry. (2) Section 5 said that the theorems are about what the programs do. (3) In section 6 `z` changed its meaning without notice, and the last sentences on `meissel` did not say what they show. (4) Two long proofs find the same small fact about smallest prime factors again.
 Assumption: that the worker with four attempts a run does as well as the reviewer with free tries.
 Changes: (1) section 4, R7 and N1 name the sieved lists, and section 4 names `Primepi.table_cells`; (2) and (3) rewritten; (4) `Primepi.standing`, with the reviewer's proof in the draft.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is wrong. (1) `Primepi.legendre_zero` said "gives -1" and proved only that the result is not right. (2) In Lean `4 / 0` is 0, where Python stops with an error, and two counterexamples rest on that without a word. (3) The check could pass without measuring: with its loops emptied it still ended with `failures: 0`, and the numbers 3,000 and 429 were not measured.
 Assumption: that the worker closes `Primepi.leaves_step`, `Primepi.leaves_large` and `Primepi.pairs`.
 Changes: (1) it states -1 and that there are no primes up to 0; (2) section 2; (3) the check counts every kind of case and compares the numbers with the expected ones, works the counterexample for x = 4 out with the same model, and has the falling order and `start = u` among the wrong variants.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -282,7 +280,7 @@ Report: [round1.md](2027-01-01-primepi-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the docstrings, sections 2, 3, 4 and 6, R7 and N1 name the Python program for the order and the running count, and say what the Rust program does instead; no statement changed | unjudged | |
-| F1.2 | Fixed | the docstring of `Primepi.lmo` says what is assumed about `C` | unjudged | |
+| F1.1 | Fixed | the docstrings, sections 2, 3, 4 and 6, R7 and N1 name the Python program for the order and the running count, and say what the Rust program does instead; no statement changed | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | the docstring of `Primepi.lmo` says what is assumed about `C` | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

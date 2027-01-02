@@ -43,7 +43,7 @@ scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
 tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/export-probes/ (the core-only modules the ExportCheck tests export), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) and audits/<family>/Sanity.lean (stage 1 exempts it from the orphan rule, scans it for forbidden tokens and requires its audit.json to reference it) and the audit challenges audits/<family>/*.lean (the same, only for one its audit.json names with `challenge_source: audits`; `sorry` allowed) are the only Lean source outside a project, scripts/CheckProofs.lean and scripts/ExportCheck.lean;
-                       tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
+                       tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/run_parallel.py runs the files at once, each on its own CPUs, and fails when a test neither ran nor was skipped (tests/counted_unittest.py does the accounting); tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats, pre_push_gates.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers, and gitleaks-fake (byte copy of ai-config's test double; the hook tests' scanner)
@@ -63,7 +63,7 @@ make lint            # lint-shell (shellcheck), lint-python (ruff) and lint-work
 make lint-python     # ruff check and format --check; refuses a ruff that is not the pin
 make lint-workflows  # actionlint over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the ci-gate, actionlint-install and pre-push gates tests), GIT_* stripped
-make test-python     # unittest discover over tests/, GIT_* stripped [PY_SHARD=<name>: one shard of PY_SHARDS=tests/ci_shards.json]
+make test-python     # every tests/test_*.py side by side (tests/run_parallel.py), GIT_* stripped [PY_SHARD=<name>: one shard of PY_SHARDS=tests/ci_shards.json, one file after another]
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge, via lake comparator in bwrap [LIB=<Lib>]
 make check-proofs    # the integrity gate: stage 1, build, then replay, axioms and syntax of every module [LIB=<Lib>]

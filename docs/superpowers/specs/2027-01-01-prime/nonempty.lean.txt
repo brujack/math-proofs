@@ -1,0 +1,437 @@
+import Mathlib.Analysis.Real.Sqrt
+import Mathlib.NumberTheory.PrimeCounting
+import Mathlib.Data.List.Sort
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+import Lean.Elab.Command
+import PrimeList.Basic
+
+set_option linter.unusedVariables false
+
+/- For every theorem of skeleton.lean.txt that has a condition: its conditions, copied word for word, can hold
+together. Where the program's sizes play a part they are the real ones: the limit 10^18, blocks of 10^8, pages
+of 2^19, and U = 2^64. The comparison at the end checks the copies: it takes every theorem of the library, puts `False` in
+the place of its conclusion, and compares the negation with the theorem of that name here. Run in the repo with
+the library built: `lake env lean <this file>`. -/
+
+theorem Nonempty.small_factor : ¬ ∀ (m : ℕ) (h1 : 1 < m) (hm : ¬ Nat.Prime m), False := by
+  intro h
+  exact h 4 (by norm_num) (by norm_num)
+
+theorem Nonempty.left : ¬ ∀ (s m : ℕ) (h1 : 1 < m) (hs : s < m) (hm : m < (s + 1) * (s + 1)), False := by
+  intro h
+  exact h 10 11 (by norm_num) (by norm_num) (by norm_num)
+
+theorem Nonempty.same_list : ¬ ∀ (a b : List ℕ) (ha : a.Pairwise (· < ·)) (hb : b.Pairwise (· < ·))
+    (h : ∀ m, m ∈ a ↔ m ∈ b), False := by
+  intro h
+  exact h [] [] List.Pairwise.nil List.Pairwise.nil (fun _ => Iff.rfl)
+
+theorem Nonempty.asking : ¬ ∀ (N : ℕ) (T : ℕ → List ℕ → Bool) (hT₀ : ∀ n, T n [] = true)
+    (hT : ∀ n p Q, T n (p :: Q) = if n < p * p then true else if n % p = 0 then false else T n Q), False := by
+  intro h
+  obtain ⟨T, h0, hT⟩ := PrimeList.asking_exists
+  exact h 1000000000000000000 T h0 hT
+
+theorem Nonempty.inner : ¬ ∀ (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (c : ℕ → Bool) (i j k : ℕ) (hi : 0 < i), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h 1000000001 M hM (fun _ => false) 2 4 4 (by norm_num)
+
+theorem Nonempty.outer : ¬ ∀ (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (c : ℕ → Bool) (i : ℕ) (hi : 2 ≤ i)
+    (hc : ∀ k ≤ n, c k = true ↔ k < 2 ∨ ∃ p < i, Nat.Prime p ∧ p * p ≤ k ∧ p ∣ k)
+    (k : ℕ) (hk : k ≤ n), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h 1000000001 M hM O hO (fun k => decide (k < 2)) 2 (by norm_num) (by
+    intro k _; simp only [decide_eq_true_eq, iff_self_or]
+    rintro ⟨p, h1, h2, -⟩; exact absurd h2.two_le (by omega)) 0 (by norm_num)
+
+theorem Nonempty.small_sieve : ¬ ∀ (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h 1000000001 M hM O hO
+
+theorem Nonempty.begins : ¬ ∀ (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (lo p : ℕ) (hp : p % 2 = 1), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h A D hA hD 101 7 (by norm_num)
+
+theorem Nonempty.stride : ¬ ∀ (lo p d i : ℕ) (hlo : lo % 2 = 1) (hp : p % 2 = 1) (h1 : lo ≤ d)
+    (h2 : d < lo + 2 * p) (h3 : d % 2 = 1) (h4 : p ∣ d), False := by
+  intro h
+  exact h 13 3 15 1 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+
+theorem Nonempty.byte : ¬ ∀ (x i : ℕ) (hx : x < 256), False := by
+  intro h
+  exact h 255 7 (by norm_num)
+
+theorem Nonempty.marks : ¬ ∀ (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (b : ℕ → ℕ) (p n i k : ℕ) (hp : 0 < p), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h W hW (fun _ => 0) 3 262144 0 0 (by norm_num)
+
+theorem Nonempty.crossed : ¬ ∀ (P : List ℕ) (hP : ∀ p ∈ P, Nat.Prime p) (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (lo hi i : ℕ) (hlo : lo % 2 = 1) (hi' : i < (hi - lo + 1) / 2), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  have hp : P = (List.range (1000000001 + 1)).filter fun m => Nat.Prime m := by
+    rw [hP]; exact PrimeList.small_sieve 1000000001 M hM O hO
+  exact h P (by rw [hp]; simp) A D hA hD W hW C hC 1000000003 1000524291 0 (by norm_num) (by norm_num)
+
+theorem Nonempty.read_off : ¬ ∀ (lo hi : ℕ) (hlo : lo % 2 = 1) (h1 : 1 < lo), False := by
+  intro h
+  exact h 13 101 (by norm_num) (by norm_num)
+
+theorem Nonempty.page : ¬ ∀ (s seg : ℕ) (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = ((List.range (s + 1)).filter fun m => Nat.Prime m).foldl
+      (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (lo e : ℕ) (hlo : lo % 2 = 1) (hs : s < lo) (he : e < (s + 1) * (s + 1)), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  have hp : P = (List.range (1000000001 + 1)).filter fun m => Nat.Prime m := by
+    rw [hP]; exact PrimeList.small_sieve 1000000001 M hM O hO
+  exact h 1000000001 524288 A D hA hD W hW C (by rw [hp] at hC; exact hC) 1000000003 1100000002 (by norm_num) (by norm_num) (by norm_num)
+
+theorem Nonempty.pages : ¬ ∀ (seg lo e : ℕ) (hseg : seg % 2 = 0) (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ a, lo ≤ a → a % 2 = 1 →
+      G a e = (List.range' a (min (a + seg) (e + 1) - a)).filter fun m => Nat.Prime m)
+    (S : ℕ → ℕ → List ℕ) (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (a : ℕ) (ha : lo ≤ a) (ha' : a % 2 = 1), False := by
+  intro h
+  obtain ⟨G, S, B, hG, hS, -, -⟩ := PrimeList.blocks_exist 1000000000000000000 100000000 524288 1000000003 (by norm_num) (by norm_num)
+  exact h 524288 1000000003 1100000002 (by norm_num) G (hG _) S hS 1000000003 le_rfl (by norm_num)
+
+theorem Nonempty.blocks : ¬ ∀ (L block lo : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (G S : ℕ → ℕ → List ℕ)
+    (hGS : ∀ a e, lo ≤ a → a % 2 = 1 → e ≤ L → (S a e).flatMap (fun b => G b e) =
+      (List.range' a (e + 1 - a)).filter fun m => Nat.Prime m)
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+          (fun b => G b (min (a + block - 1) L)),
+        t + ((S a (min (a + block - 1) L)).map fun b => (G b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d))
+    (a : ℕ) (ha : lo ≤ a) (ha' : a % 2 = 1) (haL : a ≤ L + 1) (o : List ℕ) (t d : ℕ), False := by
+  intro h
+  obtain ⟨G, S, B, -, -, hGS, hB⟩ := PrimeList.blocks_exist 1000000000000000000 100000000 524288 1000000003 (by norm_num) (by norm_num)
+  exact h 1000000000000000000 100000000 1000000003 (by norm_num) (by norm_num) G S hGS B hB 1000000003 le_rfl (by norm_num) (by norm_num) [] 0 0
+
+theorem Nonempty.joined : ¬ ∀ (s L : ℕ) (hs : 2 ≤ s) (hL : s ≤ L), False := by
+  intro h
+  exact h 1000000001 1000000000000000000 (by norm_num) (by norm_num)
+
+theorem Nonempty.program : ¬ ∀ (L block seg s : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (hseg : seg % 2 = 0) (hs : 2 ≤ s) (hsL : s ≤ L)
+    (hL : L < (s + 1) * (s + 1))
+    (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ s then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (P : List ℕ) (hP : P = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (S : ℕ → ℕ → List ℕ) (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+          (fun b => G b (min (a + block - 1) L)),
+        t + ((S a (min (a + block - 1) L)).map fun b => (G b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d)), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  exact h 1000000000000000000 100000000 524288 1000000001 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) M hM O hO P hP A D hA hD W hW C hC G hG S hS B hB
+
+theorem Nonempty.pages_exists : ¬ ∀ (seg : ℕ) (hseg₀ : 0 < seg), False := by
+  intro h
+  exact h 524288 (by norm_num)
+
+theorem Nonempty.blocks_exist : ¬ ∀ (L block seg lo : ℕ) (hseg : seg % 2 = 0) (hseg₀ : 0 < seg), False := by
+  intro h
+  exact h 1000000000000000000 100000000 524288 1000000003 (by norm_num) (by norm_num)
+
+theorem Nonempty.run_exists : ¬ ∀ (L block seg s : ℕ) (hseg₀ : 0 < seg), False := by
+  intro h
+  exact h 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+
+theorem Nonempty.needed : ¬ ∀ (M : ℕ → (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ s c i j, M s c i j = if j ≤ s then M s (Function.update c j true) i (j + i) else c)
+    (O : ℕ → (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ s c i, O s c i =
+      if i * i ≤ s then O s (if c i = true then c else M s c i (i * i)) (i + 1) else c)
+    (P : ℕ → List ℕ) (hP : ∀ s, P s = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O s (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ s lo hi, C s lo hi = (P s).foldl (fun b p => if p = 2 then b else
+      if hi ≤ D lo p then b else W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → ℕ → ℕ → List ℕ)
+    (hG : ∀ s seg lo e, G s seg lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C s lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (S : ℕ → ℕ → ℕ → List ℕ) (hS : ∀ seg a e, 0 < seg →
+      S seg a e = a :: if a + seg ≤ e then S seg (a + seg) e else [])
+    (B : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ L block seg s a o t d, B L block seg s a (o, t, d) = if a ≤ L then
+      B L block seg s (min (a + block - 1) L + 1)
+        (o ++ (S seg a (min (a + block - 1) L)).flatMap
+          (fun b => G s seg b (min (a + block - 1) L)),
+        t + ((S seg a (min (a + block - 1) L)).map fun b =>
+          (G s seg b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d))
+    (R : ℕ → ℕ → ℕ → ℕ → List ℕ)
+    (hR : ∀ L block seg s, R L block seg s = (if L ≤ s then (P s, (P s).length, 0)
+      else B L block seg s (s + 1 + s % 2) (P s, (P s).length, 0)).1), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, R, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB, hR⟩ := PrimeList.needed_exists
+  exact h M hM O hO P hP A D hA hD W hW C hC G hG S hS B hB R hR
+
+theorem Nonempty.inner_words : ¬ ∀ (n U : ℕ) (M M' : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (hM' : ∀ c i j, M' c i j =
+      if j ≤ n then M' (Function.update c j true) i ((j + i) % U) else c)
+    (c : ℕ → Bool) (i j : ℕ) (hi : 0 < i) (hU : n + i < U), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  exact h 1000000001 18446744073709551616 M M' hM hM' (fun _ => false) 2 4 (by norm_num) (by norm_num)
+
+theorem Nonempty.outer_words : ¬ ∀ (n U : ℕ) (hU : (n + 2) * (n + 2) < U)
+    (M M' : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (hM' : ∀ c i j, M' c i j =
+      if j ≤ n then M' (Function.update c j true) i ((j + i) % U) else c)
+    (O O' : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (hO' : ∀ c i, O' c i = if i * i % U ≤ n then
+      O' (if c i = true then c else M' c i (i * i % U)) ((i + 1) % U) else c)
+    (c : ℕ → Bool) (i : ℕ) (hi : 0 < i) (hin : i ≤ n + 2), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  exact h 1000000001 18446744073709551616 (by norm_num) M M' hM hM' O O' hO hO' (fun _ => false) 2 (by norm_num) (by norm_num)
+
+theorem Nonempty.marks_words : ¬ ∀ (U : ℕ) (W W' : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (hW' : ∀ b p n i, W' b p n i = if i < n then
+      W' (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (b : ℕ → ℕ) (p n i : ℕ) (hp : 0 < p) (hU : n + p < U), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  exact h 18446744073709551616 W W' hW hW' (fun _ => 0) 3 262144 0 (by norm_num) (by norm_num)
+
+theorem Nonempty.page_words : ¬ ∀ (s seg U : ℕ) (P : List ℕ) (hP : ∀ p ∈ P, 0 < p ∧ p ≤ s)
+    (A A' D D' : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hA' : ∀ lo p, A' lo p = if lo % p = 0 then lo else (lo + (p - lo % p)) % U)
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (hD' : ∀ lo p, D' lo p = if A' lo p % 2 = 0 then (A' lo p + p) % U else A' lo p)
+    (W W' : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (hW' : ∀ b p n i, W' b p n i = if i < n then
+      W' (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (C C' : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (hC' : ∀ lo hi, C' lo hi = P.foldl (fun b p => if p = 2 then b else
+      if hi ≤ D' lo p then b else W' b p ((hi - lo + 1) / 2) ((D' lo p - lo) / 2)) fun _ => 0)
+    (G G' : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (hG' : ∀ lo e, G' lo e = if min ((lo + seg) % U) ((e + 1) % U) ≤ lo then []
+      else ((List.range ((min ((lo + seg) % U) ((e + 1) % U) - lo + 1) / 2)).filter fun i =>
+        C' lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
+          fun i => (lo + i * 2) % U)
+    (lo e : ℕ) (hlo : lo ≤ e) (hU : e + seg + 2 * s + 1 < U), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  have HP : ∀ p ∈ P', 0 < p ∧ p ≤ 1000000001 := by
+    have e : P' = P := by
+      rw [hP', hP, PrimeList.outer_words 1000000001 18446744073709551616 (by norm_num) M M' hM hM' O O' hO hO' _ 2
+        (by norm_num) (by norm_num)]
+    rw [e, hP, PrimeList.small_sieve 1000000001 M hM O hO]
+    intro p hp
+    simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hp
+    exact ⟨hp.2.pos, by omega⟩
+  exact h 1000000001 524288 18446744073709551616 P' HP A A' D D' hA hA' hD hD' W W' hW hW' _ C' (fun _ _ => rfl) hC' _ G' (fun _ _ => rfl) hG' 1000000003 1100000002 (by norm_num) (by norm_num)
+
+theorem Nonempty.no_page_words : ¬ ∀ (seg U : ℕ) (hU : 0 < U), False := by
+  intro h
+  exact h 524288 18446744073709551616 (by norm_num)
+
+theorem Nonempty.pages_words : ¬ ∀ (seg U : ℕ) (hseg₀ : 0 < seg) (S S' : ℕ → ℕ → List ℕ)
+    (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (hS' : ∀ a e, a ≤ e → e + seg < U →
+      S' a e = a :: if (a + seg) % U ≤ e then S' ((a + seg) % U) e else [])
+    (a e : ℕ) (ha : a ≤ e) (hU : e + seg < U), False := by
+  intro h
+  obtain ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩ :=
+    PrimeList.run_exists 1000000000000000000 100000000 524288 1000000001 (by norm_num)
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  exact h 524288 18446744073709551616 (by norm_num) S S' hS hS' 1000000003 1100000002 (by norm_num) (by norm_num)
+
+theorem Nonempty.words_run_exists : ¬ ∀ (L block seg s U : ℕ) (hseg₀ : 0 < seg), False := by
+  intro h
+  exact h 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+
+theorem Nonempty.program_words : ¬ ∀ (L block seg s U : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (hseg : seg % 2 = 0) (hseg₀ : 0 < seg) (hs : 2 ≤ s) (hsL : s ≤ L)
+    (hL : L < (s + 1) * (s + 1)) (hU : L + block + seg + (s + 2) * (s + 2) < U)
+    (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i ((j + i) % U) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i = if i * i % U ≤ s then
+      O (if c i = true then c else M c i (i * i % U)) ((i + 1) % U) else c)
+    (P : List ℕ) (hP : P = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else (lo + (p - lo % p)) % U)
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then (A lo p + p) % U else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min ((lo + seg) % U) ((e + 1) % U) ≤ lo then []
+      else ((List.range ((min ((lo + seg) % U) ((e + 1) % U) - lo + 1) / 2)).filter fun i =>
+        C lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
+          fun i => (lo + i * 2) % U)
+    (S : ℕ → ℕ → List ℕ)
+    (hS : ∀ a e, a ≤ e → e + seg < U →
+      S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else [])
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B ((min ((a + block) % U - 1) L + 1) % U)
+        (o ++ (S a (min ((a + block) % U - 1) L)).flatMap
+          (fun b => G b (min ((a + block) % U - 1) L)),
+        (t + ((S a (min ((a + block) % U - 1) L)).map fun b =>
+          (G b (min ((a + block) % U - 1) L)).length).sum) % U,
+        (d + (min ((a + block) % U - 1) L - a + 1)) % U) else (o, t, d)), False := by
+  intro h
+  obtain ⟨M', O', P', A', D', W', C', G', S', B', hM', hO', hP', hA', hD', hW', hC', hG', hS', hB'⟩ :=
+    PrimeList.words_run_exists 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num)
+  exact h 1000000000000000000 100000000 524288 1000000001 18446744073709551616 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num) M' hM' O' hO' P' hP' A' D' hA' hD' W' hW' C' hC' G' hG' S' hS' B' hB'
+
+theorem Nonempty.root_exact : ¬ ∀ (L : ℕ) (hL : 2 ≤ L), False := by
+  intro h
+  exact h 1000000000000000000 (by norm_num)
+
+theorem Nonempty.root : ¬ ∀ (L : ℕ) (hL : 4 ≤ L) (x : ℝ) (hx : |x - √(L : ℝ)| < 1), False := by
+  intro h
+  exact h 4 (by norm_num) 2 (by rw [show ((4 : ℕ) : ℝ) = 2 * 2 by norm_num, Real.sqrt_mul_self (by norm_num)]; norm_num)
+
+theorem Nonempty.root_rounded : ¬ ∀ (L : ℕ) (h1 : 1 ≤ L) (hL : L < 2 ^ 64) (c x : ℝ)
+    (hc : |c - L| ≤ L / 2 ^ 53) (hx : |x - √c| ≤ √c / 2 ^ 53), False := by
+  intro h
+  exact h 4 (by norm_num) (by norm_num) 4 (√4) (by norm_num) (by rw [sub_self, abs_zero]; positivity)
+
+theorem Nonempty.fits : ¬ ∀ (L s : ℕ) (hL : L ≤ 10 ^ 18) (hs : s ≤ 10 ^ 9 + 2), False := by
+  intro h
+  exact h 1000000000000000000 1000000001 (by norm_num) (by norm_num)
+
+theorem Nonempty.below_10201 : ¬ ∀ (n : ℕ) (h1 : 1 < n) (hn : n < 10201), False := by
+  intro h
+  exact h 2 (by norm_num) (by norm_num)
+
+open Lean Meta Elab Command in
+run_cmd liftTermElabM do
+  let env ← getEnv
+  let names := env.constants.fold (init := #[]) fun a n ci =>
+    if n.getPrefix == `PrimeList && ci.isThm && !n.isInternal then a.push n else a
+  let mut same : Nat := 0
+  let mut without : Nat := 0
+  for n in names do
+    let ci ← getConstInfo n
+    let m := n.replacePrefix `PrimeList `Nonempty
+    let wanted ← forallTelescope ci.type fun xs _ => do mkForallFVars xs (mkConst ``False)
+    let condition ← forallTelescope ci.type fun xs _ => xs.anyM fun x => do isProp (← inferType x)
+    match env.find? m with
+    | none =>
+      if condition && n != `PrimeList.counts then throwError "{m} is missing"
+      without := without + 1
+    | some c =>
+      unless condition do throwError "{n} has no condition"
+      unless ← withTransparency .reducible (isDefEq c.type (mkNot wanted)) do throwError "{m} differs"
+      for a in ← collectAxioms m do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "{m} uses {a}"
+      same := same + 1
+  logInfo m!"{names.size} theorems: {same} with conditions match, {without} have none"

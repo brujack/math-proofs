@@ -1,0 +1,35 @@
+wrong search caught on 308 graphs: class keeps joined vertices
+wrong search caught on 373 graphs: colours start one too low
+wrong search caught on 61 graphs: refuses one too early
+wrong search caught on 109 graphs: child keeps strangers
+wrong search caught on 3 graphs: drops the joined ones
+wrong search caught on 6 graphs: path not cut
+wrong threads: no comparison under the lock: 5 of 592 runs end with a wrong set, 108 break a condition
+wrong threads: one smaller is taken too: 7 of 592 runs end with a wrong set, 93 break a condition
+wrong threads: a lost branch: 87 of 592 runs end with a wrong set, 160 break a condition
+wrong threads: refused one too early: 128 of 592 runs end with a wrong set, 228 break a condition
+wrong last pass caught 361 times: proven already when one below the limit
+wrong variant caught: dice that differ on one spot only
+wrong variant caught: one colour of the 256 dice changed
+wrong variant caught: 255 dice leave holes
+   3087 bound reached before the end
+    183 eight threads, stopped: not proven, and no vertex fits
+   2777 eight threads, stopped: proven
+    592 graphs compared with the Rust core
+    592 graphs searched
+   2107 last pass: grown
+    853 last pass: nothing fits
+   1911 last pass: reaches the limit
+    290 one thread, stopped: not grown, not proven
+  23390 one thread, stopped: proven by the search
+ 130816 pairs of 512 dice with nine spots
+  69904 pairs of dice
+  32640 pairs of dice without a shared face
+  32640 pairs of the 256 dice
+    400 points in exactly one cube
+    100 points of nine dimensions in exactly one cube
+   1776 threaded runs
+    611 threads: offers that came too late
+   5166 threads: refused against an older best set
+   4469 threads: refused against an older best set, wrong variants
+all checks passed

@@ -1,0 +1,644 @@
+/- Evidence for the spec, not a part of the library. For each of the 46 theorems of `skeleton.lean.txt` that has
+conditions, `met_<name>` is the theorem with the conclusion `False`, denied: so its conditions can hold together. The cases have
+the sizes of the programs: the primes up to 100000, the limit `100003 ^ 2`, Cole's number `2 ^ 67 - 1` and a number with 32
+digits whose run parks two parts. Then `applied_<name>` applies headlines to such cases and says what comes out. At the end Lean
+compares each `met_<name>` with its theorem and stops with an error when one is missing or has other conditions. Compiled
+against the library with the draft's proofs. -/
+
+import Pfactor.Basic
+import Mathlib.Algebra.Field.ULift
+import Mathlib.Tactic.LinearCombination
+import Mathlib.Tactic.NormNum.LegendreSymbol
+import Mathlib.Tactic.Primality
+
+set_option linter.unusedVariables false
+
+theorem met_divide_out :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (v w : ℕ) (hv : 1 < v) (hw : 0 < w), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE 100003 (100003 ^ 2) (by norm_num) (by norm_num)
+
+theorem met_small_factor :
+    ¬ ∀ (m : ℕ) (hm : 1 < m) (hp : ¬ m.Prime), False := by
+  intro no
+  exact no (100003 ^ 2) (by norm_num) (by norm_num)
+
+theorem met_trial_step :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (p m : ℕ) (hp : p.Prime) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → p ≤ q), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE 99991 (99991 * 100003) (by norm_num) (by norm_num) (by
+    intro q hq h
+    rcases hq.dvd_mul.1 h with h | h
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num)
+
+theorem met_trial_join :
+    ¬ ∀ (p m r c : ℕ) (X A : List (ℕ × ℕ)) (hp : p.Prime)
+    (hX : ∀ f ∈ X, f.1 = p ∧ 1 ≤ f.2) (hX' : (X.map Prod.fst).Pairwise (· < ·))
+    (hm : (X.map fun f ↦ f.1 ^ f.2).prod * r = m) (hr : ∀ q, q.Prime → q ∣ r → p < q)
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hc : (A.map fun f ↦ f.1 ^ f.2).prod * c = r), False := by
+  intro no
+  exact no 2 360 45 1 [(2, 3)] [(3, 2), (5, 1)] (by norm_num) (by simp) (by simp) (by norm_num) (by
+    intro q hq h
+    rcases hq.eq_two_or_odd with rfl | h'
+    · norm_num at h
+    · have := hq.two_le; omega) (by norm_num) (by simp) (by norm_num)
+
+theorem met_trial_from :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
+    (B : ℕ) (ps : List ℕ) (hp : ∀ p ∈ ps, p.Prime ∧ p ≤ B) (hs : ps.Pairwise (· < ·))
+    (m : ℕ) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → q ∈ ps ∨ B < q), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE P hP₀ hP 100000 ((List.range 100001).filter Nat.Prime)
+    (fun p hp => by
+      obtain ⟨h1, h2⟩ := List.mem_filter.1 hp
+      exact ⟨of_decide_eq_true h2, by have := List.mem_range.1 h1; omega⟩)
+    (List.pairwise_lt_range.filter _) (2 ^ 67 - 1) (by norm_num) (fun q hq _ => by
+      by_cases h : q < 100001
+      · exact Or.inl (List.mem_filter.2 ⟨List.mem_range.2 h, decide_eq_true hq⟩)
+      · exact Or.inr (by omega))
+
+theorem met_next_prime :
+    ¬ ∀ (q : ℕ) (hq : q.Prime) (h : 100000 < q), False := by
+  intro no
+  exact no 100003 (by norm_num) (by norm_num)
+
+theorem met_last_prime :
+    ¬ ∀ (q : ℕ) (hq : q.Prime) (h : q ≤ 100000), False := by
+  intro no
+  exact no 99991 (by norm_num) (by norm_num)
+
+theorem met_small_part :
+    ¬ ∀ (m : ℕ) (hm : 1 < m) (hr : ∀ q, q.Prime → q ∣ m → 100000 < q)
+    (h : m < 100003 ^ 2), False := by
+  intro no
+  have h : Nat.Prime 9998200087 := by
+    primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 3, 7, 83, 149, 19249] },
+      .lucas { root := 7, primeFactors := [2, 3, 401] }])
+  exact no 9998200087 (by norm_num) (fun q hq hd => by
+    rw [(Nat.prime_dvd_prime_iff_eq hq h).1 hd]; norm_num) (by norm_num)
+
+theorem met_trial :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
+    (n : ℕ) (hn : 0 < n) (A : List (ℕ × ℕ)) (c : ℕ)
+    (h : P ((List.range 100001).filter Nat.Prime) n = (A, c)), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE P hP₀ hP (2 ^ 67 - 1) (by norm_num) _ _ (Pfactor.trial_cole R E hR hE P hP₀ hP)
+
+theorem met_trial_rust :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (P P' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
+    (hP₀' : ∀ m, P' [] m = ([], m))
+    (hP' : ∀ p ps m, P' (p :: ps) m =
+      if m = 1 then ([], 1)
+      else if 1 < R p m ∧ R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P' ps (R p m)).1, (P' ps (R p m)).2))
+    (ps : List ℕ) (hps : ∀ p ∈ ps, 1 < p) (m : ℕ) (hm : 0 < m), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE P P' hP₀ hP hP₀' hP' ((List.range 100001).filter Nat.Prime)
+    (fun p hp => (of_decide_eq_true (List.mem_filter.1 hp).2).one_lt) (2 ^ 67 - 1) (by norm_num)
+
+theorem met_trial_360 :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ)
+    (hP : ∀ p ps m, P (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE P hP
+
+theorem met_take :
+    ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (F : List (ℕ × ℕ)) (v : ℕ) (X : List ℕ) (hF : (F.map Prod.fst).Nodup)
+    (hX : ∀ x ∈ v :: X, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ F, ¬ f.1 ∣ x)
+    (hv : v < 100003 ^ 2 ∨ T v), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  refine no Nat.Prime R E hR hE [] 193707721 [761838257287] (by simp) ?_ (Or.inl (by norm_num))
+  intro x hx
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl
+  · exact ⟨by norm_num, fun q hq h => by
+      rw [(Nat.prime_dvd_prime_iff_eq hq Pfactor.cole.2.1).1 h]; norm_num, by simp⟩
+  · exact ⟨by norm_num, fun q hq h => by
+      rw [(Nat.prime_dvd_prime_iff_eq hq Pfactor.cole.2.2.1).1 h]; norm_num, by simp⟩
+
+theorem met_first_loop :
+    ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2)
+    (hA' : (A.map Prod.fst).Nodup) (hc₀ : 0 < c)
+    (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
+    (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+    (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v])))
+    (t : ℕ) (ht : t ≤ N), False := by
+  intro no
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, -, -⟩ := Pfactor.run_parked
+  exact no T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num) (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7
+    le_rfl
+
+theorem met_steps :
+    ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (c N : ℕ) (W : ℕ → List ℕ) (h₀ : W 0 = if 1 < c then [c] else [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest) ∨
+            W (t + 1) = rest))), False := by
+  intro no
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, -, -⟩ := Pfactor.run_parked
+  refine no T R E hR hE 10011734565755239414602765980891 7 W h₀.2.1 fun t ht => ?_
+  obtain ⟨v, rest, hv, h⟩ := hs t ht
+  refine ⟨v, rest, hv, ?_⟩
+  rcases h with ⟨a, -, b, -⟩ | ⟨a, -, ⟨x, y, x1, y1, xy, b, -⟩ | ⟨b, -⟩⟩
+  · exact Or.inl ⟨a, b⟩
+  · exact Or.inr ⟨a, Or.inl ⟨x, y, x1, y1, xy, b⟩⟩
+  · exact Or.inr ⟨a, Or.inr b⟩
+
+theorem met_settle_divide :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (F : List (ℕ × ℕ)) (X : List ℕ) (hF : ∀ f ∈ F, 1 < f.1 ∧ 1 ≤ f.2) (hX : ∀ x ∈ X, 0 < x)
+    (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (h₀ : G 0 = F ∧ H 0 = X)
+    (hg : ∀ i < F.length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p))
+    (i : ℕ) (hi : i ≤ F.length), False := by
+  intro no
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, -, -⟩ := Pfactor.run_parked
+  have a := Pfactor.first_loop T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num)
+    (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7 le_rfl
+  have hF : ∀ f ∈ F 7, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
+    ⟨(a.2.2.1 f hf).2.elim (fun h => h.2.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
+      (a.2.2.1 f hf).1⟩
+  exact no R E hR hE (F 7) (K 7) hF
+    (fun x hx => by have := (a.2.2.2.2 x hx).1; omega) G H hg₀ hg (F 7).length le_rfl
+
+theorem met_settle_last :
+    ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (M : ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ) (hB : ((B 0).map Prod.fst).Nodup)
+    (hC : ∀ x ∈ C 0, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B 0, ¬ f.1 ∣ x)
+    (hs : ∀ t < M, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
+    (t : ℕ) (ht : t ≤ M), False := by
+  intro no
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, -, -⟩ := Pfactor.run_parked
+  have a := Pfactor.first_loop T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num)
+    (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7 le_rfl
+  have hF : ∀ f ∈ F 7, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
+    ⟨(a.2.2.1 f hf).2.elim (fun h => h.2.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
+      (a.2.2.1 f hf).1⟩
+  have b := Pfactor.settle_divide R E hR hE (F 7) (K 7) hF
+    (fun x hx => by have := (a.2.2.2.2 x hx).1; omega) G H hg₀ hg (F 7).length le_rfl
+  refine no T R E hR hE 1 B C (by rw [hb₀.1, b.2.1]; exact a.2.1) ?_ hb 1 le_rfl
+  intro x hx
+  rw [hb₀.2] at hx
+  obtain ⟨h1, h2⟩ := List.mem_filter.1 hx
+  obtain ⟨h3, ⟨z, hz, hz'⟩, h4⟩ := b.2.2.2 x h1
+  have h5 : x ≠ 1 := by simpa using h2
+  refine ⟨by omega, fun q hq h => (a.2.2.2.2 z hz).2 q hq (h.trans hz'), fun f hf => ?_⟩
+  refine h4 f.1 ?_
+  rw [List.take_of_length_le (by simp), ← b.2.1, ← hb₀.1]
+  exact List.mem_map.2 ⟨f, hf, rfl⟩
+
+theorem met_exponent :
+    ¬ ∀ (O : List (ℕ × ℕ)) (u : ℕ) (hO : ∀ f ∈ O, f.1.Prime)
+    (hO' : (O.map Prod.fst).Nodup) (hu : 0 < u) (hu' : ∀ f ∈ O, ¬ f.1 ∣ u), ∀ f ∈ O, False := by
+  intro no
+  exact no [(193707721, 1)] 761838257287 (by simp [Pfactor.cole.2.1]) (by simp) (by norm_num) (by norm_num)
+    (193707721, 1) (by simp)
+
+theorem met_small_exact :
+    ¬ ∀ (O : List (ℕ × ℕ)) (w : ℕ) (hw : 0 < w)
+    (hO' : (O.map Prod.fst).Nodup)
+    (h : ∀ f ∈ O, f.1.Prime ∨ ∀ q, q.Prime → q ∣ f.1 → 100000 < q)
+    (h0 : ∀ f ∈ O, 0 < f.1) (hu : ∀ q, q.Prime → q ∣ w → 100000 < q), ∀ f ∈ O, f.1.Prime → f.1 ≤ 100000 → False := by
+  intro no
+  refine no [(2, 3), (761838257287, 1)] 193707721 (by norm_num) (by simp) ?_ (by simp) ?_ (2, 3) (by simp)
+    (by norm_num) (by norm_num)
+  · intro f hf
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
+    rcases hf with rfl | rfl
+    · exact Or.inl (by norm_num)
+    · exact Or.inl Pfactor.cole.2.2.1
+  · intro q hq h
+    rw [(Nat.prime_dvd_prime_iff_eq hq Pfactor.cole.2.1).1 h]; norm_num
+
+theorem met_factorize :
+    ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (n c : ℕ) (A : List (ℕ × ℕ)) (hn : (A.map fun f ↦ f.1 ^ f.2).prod * c = n)
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
+    (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
+    (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
+    (hs : ∀ t < N, ∃ v rest, W t = v :: rest ∧
+      ((v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ++ [(v, 1 + (rest.map (E v)).sum)] ∧
+          W (t + 1) = (rest.map (R v)).filter (· ≠ 1) ∧ K (t + 1) = K t ∨
+        ¬ (v < 100003 ^ 2 ∨ T v) ∧ F (t + 1) = F t ∧
+          ((∃ a b, 1 < a ∧ 1 < b ∧ a * b = v ∧ W (t + 1) = a :: b :: rest ∧ K (t + 1) = K t) ∨
+            W (t + 1) = rest ∧ K (t + 1) = K t ++ [v])))
+    (hN : W N = [])
+    (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (hg₀ : G 0 = F N ∧ H 0 = K N)
+    (hg : ∀ i < (F N).length, ∃ l p e r, G i = l ++ (p, e) :: r ∧ l.length = i ∧
+      G (i + 1) = l ++ (p, e + ((H i).map (E p)).sum) :: r ∧ H (i + 1) = (H i).map (R p))
+    (M : ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
+    (hb₀ : B 0 = G (F N).length ∧ C 0 = (H (F N).length).filter (· ≠ 1))
+    (hb : ∀ t < M, ∃ l v r, C t = l ++ v :: r ∧ (∀ x ∈ l, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
+      (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
+      C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
+    (hM : ∀ x ∈ C M, ¬ (x < 100003 ^ 2 ∨ T x))
+    (O : List (ℕ × ℕ)) (Z : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
+    (hZ : Z.Perm (C M)), False := by
+  intro no
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, -, -⟩ := Pfactor.run_parked
+  exact no T R E hR hE 10011734565755239414602765980891 10011734565755239414602765980891 [] (by simp) (by simp) (by simp) (Or.inr ⟨by simp, hc⟩)
+    7 F W K h₀ hs hN G H hg₀ hg 1 B C hb₀ hb hM O Z hO hZ
+
+theorem met_factorize_needs :
+    ¬ ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15),
+      ([(100003, 1)], 100003), ([(761838257287, 1)], 1)] : List (List (ℕ × ℕ) × ℕ)), False := by
+  intro no
+  exact no ([(4, 1)], 1) (by simp)
+
+theorem met_power_found :
+    ¬ ∀ (m a k : ℕ) (hm : 1 < m)
+    (hr : ∀ q, q.Prime → q ∣ m → 100000 < q) (hk : 2 ≤ k) (h : a ^ k = m), False := by
+  intro no
+  exact no (100003 ^ 2) 100003 2 (by norm_num) Pfactor.small_part_sharp.1 le_rfl rfl
+
+theorem met_minus_one :
+    ¬ ∀ {K : Type*} [Field K] (x : K) (r : ℕ) (h : x ^ 2 ^ r = 1), False := by
+  intro no
+  exact @no (ULift ℚ) _ (-1) 1 (by norm_num)
+
+theorem met_strong_two :
+    ¬ ∀ (p r s : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (h : p - 1 = 2 ^ r * s), False := by
+  intro no
+  exact no 761838257287 1 380919128643 Pfactor.cole.2.2.1 (by norm_num) (by norm_num)
+
+theorem met_search_three :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h : 19 ≤ p)
+    (h4 : p % 4 = 3), False := by
+  intro no
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num) (by norm_num)
+
+theorem met_search_one :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h : 19 ≤ p)
+    (h4 : p % 4 = 1), False := by
+  intro no
+  exact no 193707721 Pfactor.cole.2.1 (by norm_num) (by norm_num)
+
+theorem met_search :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h : 19 ≤ p), False := by
+  intro no
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num)
+
+theorem met_lucas_formulas :
+    ¬ ∀ {K : Type*} [Field K] (a b : K) (Q : ℤ) (h1 : a + b = 1)
+    (h2 : a * b = Q) (U V : ℕ → ℤ) (hU₀ : U 0 = 0) (hU₁ : U 1 = 1)
+    (hU : ∀ k, U (k + 2) = U (k + 1) - Q * U k) (hV₀ : V 0 = 2) (hV₁ : V 1 = 1)
+    (hV : ∀ k, V (k + 2) = V (k + 1) - Q * V k) (k : ℕ), False := by
+  intro no
+  obtain ⟨U, V, u0, u1, u2, v0, v1, v2⟩ := Pfactor.lucas_exists (-2)
+  exact @no (ULift ℚ) _ 2 (-1) (-2) (by norm_num) (by norm_num) U V u0 u1 u2 v0 v1 v2 380919128644
+
+theorem met_symbol_minus_one :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1), False := by
+  intro no
+  exact no 761838257287 Pfactor.cole.2.2.1 5 (-1) (by norm_num) (by norm_num)
+
+theorem met_root_turns :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D : ℤ) (hD : jacobiSym D p = -1)
+    (K : Type) [Field K] [CharP K p] (s : K) (hs : s ^ 2 = D), False := by
+  intro no
+  obtain ⟨K, _, _, a, b, h1, h2, h3, h4, h5, h6⟩ := Pfactor.two_roots 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (-1)
+    (by norm_num) (by norm_num)
+  have hs : (a - b) ^ 2 = ((5 : ℤ) : K) := by
+    have : (a - b) ^ 2 = (a + b) ^ 2 - 4 * (a * b) := by ring
+    rw [this, h1, h2]; push_cast; norm_num
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (by norm_num) K (a - b) hs
+
+theorem met_halves :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (K : Type) [Field K] [CharP K p]
+    (s : K) (hs₀ : s ≠ 0) (hs₁ : s ^ 2 ≠ 1) (hs : s ^ p = -s), False := by
+  intro no
+  obtain ⟨K, _, _, a, b, h1, h2, h3, h4, h5, h6⟩ := Pfactor.two_roots 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (-1)
+    (by norm_num) (by norm_num)
+  have hs : (a - b) ^ 2 = ((5 : ℤ) : K) := by
+    have : (a - b) ^ 2 = (a + b) ^ 2 - 4 * (a * b) := by ring
+    rw [this, h1, h2]; push_cast; norm_num
+  refine no 761838257287 Pfactor.cole.2.2.1 (by norm_num) K (a - b) (sub_ne_zero.2 h3) ?_
+    (Pfactor.root_turns 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (by norm_num) K (a - b) hs)
+  rw [hs]
+  intro h
+  have h7 := (CharP.intCast_eq_zero_iff K 761838257287 (5 - 1)).1 (by push_cast at h ⊢; linear_combination h)
+  norm_num at h7
+
+theorem met_two_roots :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1), False := by
+  intro no
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (-1) (by norm_num) (by norm_num)
+
+theorem met_strong_lucas :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D Q : ℤ) (hQ : 4 * Q = 1 - D)
+    (hD : jacobiSym D p = -1) (U V : ℕ → ℤ) (hU₀ : U 0 = 0) (hU₁ : U 1 = 1)
+    (hU : ∀ k, U (k + 2) = U (k + 1) - Q * U k) (hV₀ : V 0 = 2) (hV₁ : V 1 = 1)
+    (hV : ∀ k, V (k + 2) = V (k + 1) - Q * V k) (r s : ℕ) (h : p + 1 = 2 ^ r * s), False := by
+  intro no
+  obtain ⟨U, V, u0, u1, u2, v0, v1, v2⟩ := Pfactor.lucas_exists (-1)
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num) 5 (-1) (by norm_num) (by norm_num) U V u0 u1 u2 v0 v1 v2 3 95229782161
+    (by norm_num)
+
+theorem met_primes_pass :
+    ¬ ∀ (p : ℕ) (hp : p.Prime) (h : 19 ≤ p), False := by
+  intro no
+  exact no 761838257287 Pfactor.cole.2.2.1 (by norm_num)
+
+theorem met_composite_right :
+    ¬ ∀ (T : ℕ → Prop)
+    (hT : ∀ p, T p ↔ ((∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s))), ∀ p, p.Prime → 100003 ^ 2 ≤ p → False := by
+  intro no
+  exact no _ (fun _ => Iff.rfl) 761838257287 Pfactor.cole.2.2.1 (by norm_num)
+
+theorem met_gathered :
+    ¬ ∀ (m : ℕ) (d a : ℕ → ℕ) (ha : ∀ k, a (k + 1) = a k * d (k + 1) % m) (k : ℕ), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) (d 12) (a 12) (ha 12) 1500
+
+theorem met_rounds :
+    ¬ ∀ (m : ℕ) (d a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1)
+    (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j))
+    (j k : ℕ), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) d a h₀ ha ha' 12 1500
+
+theorem met_rho_walk :
+    ¬ ∀ (m c : ℕ) (Y : ℕ → ℕ) (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m)
+    (i k : ℕ), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) 1 Y hY 0 13786
+
+theorem met_rho_collect :
+    ¬ ∀ (m c : ℕ) (Y : ℕ → ℕ) (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m)
+    (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m) (j k n : ℕ), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) 1 Y hY d hd a ha 12 1400 100
+
+theorem met_rho_meets :
+    ¬ ∀ (m c p : ℕ) (hp : 0 < p) (hpm : p ∣ m) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (j : ℕ) (hj : p ≤ 2 ^ j), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) 1 193707721 (by norm_num) (by norm_num) Y hY 28 (by norm_num)
+
+theorem met_rho_ends :
+    ¬ ∀ (m c : ℕ) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m)
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)) (p : ℕ) (hp : p.Prime) (hpm : p ∣ m) (j : ℕ)
+    (hj : p ≤ 2 ^ j), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no (2 ^ 67 - 1) 1 Y hY d hd a h₀ ha ha' 193707721 Pfactor.cole.2.1 (by norm_num) 28 (by norm_num)
+
+theorem met_rho :
+    ¬ ∀ (m c : ℕ) (hm : 1 < m) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m)
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)) (j b : ℕ)
+    (hb : ∀ j' b', 100 * b' < 2 ^ j' → (j' < j ∨ j' = j ∧ b' < b) →
+      Nat.gcd (a j' (min (100 * (b' + 1)) (2 ^ j'))) m = 1)
+    (hs : Nat.gcd (a j (min (100 * (b + 1)) (2 ^ j))) m ≠ 1), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  obtain ⟨c1, c2, -⟩ := Pfactor.rho_cole Y y0 hY d hd a h₀ ha ha'
+  exact no (2 ^ 67 - 1) 1 (by norm_num) Y hY d hd a h₀ ha ha' 12 14 c1 (by rw [c2]; norm_num)
+
+theorem met_divisors_step :
+    ¬ ∀ (S : List ℕ) (m p e : ℕ) (hp : p.Prime)
+    (hpm : ¬ p ∣ m) (hS : S.Nodup) (hS' : ∀ d, d ∈ S ↔ d ∣ m), False := by
+  intro no
+  refine no [1, 2, 4, 8] 8 3 2 (by norm_num) (by norm_num) (by decide) fun d => ?_
+  constructor
+  · intro h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with rfl | rfl | rfl | rfl <;> norm_num
+  · intro h
+    have h8 : d ∈ Nat.divisors 8 := by simp [h]
+    have e8 : Nat.divisors 8 = {1, 2, 4, 8} := by decide
+    simpa [e8] using h8
+
+theorem met_facts :
+    ¬ ∀ (O : List (ℕ × ℕ)) (hO : ∀ f ∈ O, f.1.Prime ∧ 1 ≤ f.2)
+    (hO' : (O.map Prod.fst).Nodup) (n : ℕ) (hn : (O.map fun f ↦ f.1 ^ f.2).prod = n)
+    (S : List ℕ) (hS : S.Pairwise (· ≤ ·))
+    (hS' : S.Perm (O.foldl (fun S f ↦
+      S.flatMap fun d ↦ (List.range (f.2 + 1)).map fun k ↦ d * f.1 ^ k) [1])), False := by
+  intro no
+  obtain ⟨h1, h2, h3, h4, h5, -⟩ := Pfactor.facts_360
+  exact no _ h1 h2 360 h3 _ h4 h5
+
+theorem met_trial_cole :
+    ¬ ∀ (R E : ℕ → ℕ → ℕ)
+    (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
+    (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
+      if R p m < p * p then
+        ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)), False := by
+  intro no
+  obtain ⟨R, E, P, P', hR, hE, hP₀, hP, hP₀', hP'⟩ := Pfactor.trial_exists
+  exact no R E hR hE P hP₀ hP
+
+theorem met_cole_rounds :
+    ¬ ∀ t ∈ ([(0, 2, 1, 5, 26, 24),
+      (1, 26, 24, 458330, 3275921592928522629, 133071162562136313495),
+      (2, 3275921592928522629, 133071162562136313495, 104261143123038720362, 131470498342625869106, 27834404298330690364),
+      (3, 131470498342625869106, 27834404298330690364, 100159424326156583583, 143473187612826543733, 3412558977815899802),
+      (4, 143473187612826543733, 3412558977815899802, 57599431694665105005, 52551910884178863177, 35498966973358666015),
+      (5, 52551910884178863177, 35498966973358666015, 99890036141172226070, 146849526945857701896, 134953396475798809468),
+      (6, 146849526945857701896, 134953396475798809468, 137353686757202214680, 91674305311594128434, 82897922121874008152),
+      (7, 91674305311594128434, 82897922121874008152, 122588238117915523254, 89611002079031567644, 85140687586910028820),
+      (8, 89611002079031567644, 85140687586910028820, 56266453800533274185, 129083512394672418078, 71673323696042311757),
+      (9, 129083512394672418078, 71673323696042311757, 48842605062600790897, 136754750861590713935, 86152923469996155994),
+      (10, 136754750861590713935, 86152923469996155994, 140536430040452665946, 7362185324706327286, 44067967911291241538),
+      (11, 7362185324706327286, 44067967911291241538, 78539916340234045166, 135320051579700793690, 78793083024564745221)] :
+      List (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)), False := by
+  intro no
+  exact no _ (List.mem_cons_self ..)
+
+theorem met_rho_cole :
+    ¬ ∀ (Y : ℕ → ℕ) (hY₀ : Y 0 = 2)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + 1) % (2 ^ 67 - 1)) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1)
+    (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % (2 ^ 67 - 1))
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)), False := by
+  intro no
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  exact no Y y0 hY d hd a h₀ ha ha'
+
+theorem applied_factorize : ∃ (T : ℕ → Prop) (Z : List ℕ), Z = [10009202107] ∧ (∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) ∧
+    ([(100003, 2), (100019, 1), (1000003, 1)].map fun f : ℕ × ℕ ↦ f.1 ^ f.2).prod * Z.prod = 10011734565755239414602765980891 ∧
+    2 = Nat.factorization 10011734565755239414602765980891 100003 ∧ ∀ z ∈ Z, ¬ z.Prime := by
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, Z, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hZ, hO', hZ'⟩ := Pfactor.run_parked
+  obtain ⟨a1, -, -, -, a5, a6, -⟩ := Pfactor.factorize T R E hR hE 10011734565755239414602765980891
+    10011734565755239414602765980891 [] (by simp) (by simp) (by simp) (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs hN G H hg₀ hg 1 B C
+    hb₀ hb hM O Z hO hZ
+  subst hO'
+  refine ⟨T, Z, hZ', hT, a1, a5 ?_ (100003, 2) (by simp), a6 hT⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+  norm_num
+
+/-- `Pfactor.factorize` and `Pfactor.composite_right` put together, by the external reviewer: `T` is the written-out test, which
+refuses 10002200057, and in a run that parks this number the two theorems say that it is not prime. -/
+theorem applied_composite (T : ℕ → Prop)
+    (hT : ∀ p, T p ↔ ((∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s))) :
+    ¬ T 10002200057 ∧ ∀ u ∈ [10002200057], ¬ u.Prime := by
+  obtain ⟨-, h1, h2, h3, h4⟩ := Pfactor.test_alone
+  have nT : ¬ T 10002200057 := fun h => by
+    rcases ((hT _).1 h).1 3 1250275007 h2 (by norm_num) with h | ⟨t, ht, h⟩
+    · exact h3 h
+    · exact h4 t ht h
+  have hq : ∀ q, q.Prime → q ∣ 10002200057 → 100000 < q := fun q hq hd => by
+    rw [h1] at hd
+    rcases hq.dvd_mul.1 hd with h | h
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num
+  have nn : ¬ (10002200057 < 100003 ^ 2 ∨ T 10002200057) := fun h => h.elim (by norm_num) nT
+  obtain ⟨R, E, P, P', hR, hE, -⟩ := Pfactor.trial_exists
+  refine ⟨nT, ?_⟩
+  exact (Pfactor.factorize T R E hR hE 10002200057 10002200057 [] (by simp) (by simp) (by simp)
+    (Or.inr ⟨by simp, hq⟩) 1 (fun _ => []) (fun t => if t = 0 then [10002200057] else [])
+    (fun t => if t = 0 then [] else [10002200057]) (by simp)
+    (by intro t ht
+        obtain rfl : t = 0 := by omega
+        exact ⟨10002200057, [], rfl, Or.inr ⟨nn, rfl, Or.inr ⟨rfl, rfl⟩⟩⟩)
+    rfl (fun _ => []) (fun _ => [10002200057]) (by simp) (by simp)
+    0 (fun _ => []) (fun _ => [10002200057]) (by simp) (by simp) (by intro x hx; rw [List.mem_singleton.1 hx]; exact nn)
+    [] [10002200057] (by simp) (by simp)).2.2.2.2.2.1 (Pfactor.composite_right T hT)
+
+theorem applied_rho : ∃ (Y : ℕ → ℕ) (d : ℕ → ℕ → ℕ), Y 0 = 2 ∧
+    (∀ i, Y (i + 1) = (Y i * Y i + 1) % (2 ^ 67 - 1)) ∧ 193707721 ∣ 2 ^ 67 - 1 ∧
+    ∃ i, 1400 < i ∧ i ≤ 1500 ∧ 1 < Nat.gcd (d 12 i) (2 ^ 67 - 1) := by
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  obtain ⟨c1, c2, -⟩ := Pfactor.rho_cole Y y0 hY d hd a h₀ ha ha'
+  obtain ⟨i, i1, i2, i3, -, -, i6⟩ := Pfactor.rho (2 ^ 67 - 1) 1 (by norm_num) Y hY d hd a h₀ ha ha' 12 14 c1
+    (by rw [c2]; norm_num)
+  have := (i6 193707721 (by rw [c2]; norm_num)).1
+  exact ⟨Y, d, y0, hY, this, i, by omega, by omega, i3⟩
+
+theorem applied_facts : Nat.card (Nat.divisors 360) = 24 ∧ ∑ d ∈ Nat.divisors 360, d = 1170 ∧
+    Nat.totient 360 = 96 := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := Pfactor.facts_360
+  obtain ⟨a1, a2, a3, -⟩ := Pfactor.facts _ h1 h2 360 h3 _ h4 h5
+  exact ⟨by rw [Nat.card_eq_fintype_card, Fintype.card_coe, ← a1, h6], by rw [← a2, h7], by rw [← a3, h8]⟩
+
+/- Lean itself compares: for every theorem `Pfactor.<name>` with a condition, `met_<name>` must be its negation with
+the conclusion `False`, and must use no axiom but the usual three. -/
+open Lean Meta Elab Command in
+run_cmd liftTermElabM do
+  let env ← getEnv
+  let mut matched := 0
+  let mut free := 0
+  for (n, info) in env.constants.map₁.toList do
+    unless n.getPrefix == `Pfactor && info matches .thmInfo _ && !n.isInternal do continue
+    let conditions ← forallTelescope info.type fun xs _ =>
+      xs.anyM fun x => do isProp (← inferType x)
+    let met := Name.mkSimple s!"met_{n.getString!}"
+    unless conditions do
+      if env.contains met then throwError "{met} has no condition to meet"
+      free := free + 1
+      continue
+    let some found := env.find? met | throwError "{met} is missing"
+    let wanted ← forallTelescope info.type fun xs _ => mkForallFVars xs (mkConst ``False)
+    unless ← withTransparency .reducible (isDefEq found.type (mkNot wanted)) do
+      throwError "{met} has other conditions than {n}"
+    unless (← collectAxioms met).all [``propext, ``Classical.choice, ``Quot.sound].contains do
+      throwError "{met} uses another axiom"
+    matched := matched + 1
+  logInfo m!"{matched} theorems with conditions, each matched; {free} without"

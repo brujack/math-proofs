@@ -1,0 +1,17 @@
+{
+  "challenge_module": "AmicableChallenge",
+  "solution_module": "Amicable",
+  "theorem_names": [
+    "Amicable.table",
+    "Amicable.python",
+    "Amicable.rust",
+    "Amicable.euler",
+    "Amicable.five"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

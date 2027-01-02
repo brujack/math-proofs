@@ -1,0 +1,6 @@
+math 3f301890fe219889831cf4f76289b813873e08ed
+rustc 1.101.0 (4fe83d837 2026-12-22)
+755e13cada0b038f9114271af01d4066996bd1eb454e1b3eecadf9c7ef953f26  pieces.out
+e903d0b7b870bb4492613e6d5a93313a383487e047d06efcc40e43313a84055c  walks.out
+87724 pieces equal, 70095 of them by pairs, and every result is M(x)
+10500 walks equal, 8285 of them with a place that is not the first

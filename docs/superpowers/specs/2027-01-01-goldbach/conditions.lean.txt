@@ -1,0 +1,503 @@
+/- Evidence for the spec, not a part of the library. For each of the 31 theorems of `skeleton.lean.txt` that has
+conditions, `met_<name>` is the theorem with the conclusion `False`, denied: so its conditions can hold together. Then
+`applied_<name>` takes the loops that `Goldbach.sieve_run_exists` and `Goldbach.pairs_run_exists` give for the largest limit
+of the program, 10 ^ 8, and applies the headline to them. At the end Lean compares each `met_<name>` with its theorem and
+stops with an error when one is missing or has other conditions. Compiled against the library with the draft's proofs. -/
+
+import Goldbach.Basic
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.NormNum.Prime
+
+set_option linter.unusedVariables false
+
+/-- Before the first turn of the sieve nothing is crossed out, and no odd prime is below 3. -/
+theorem clear (k limit : ℕ) : ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+    (((List.replicate k 0).getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+      ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < 3 ∧ r * r ≤ n ∧ r ∣ n) := by
+  intro n _ _ _
+  have h : (List.replicate k 0).getD ((n - 3) / 2 / 64) 0 = 0 := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_replicate]
+    split_ifs <;> rfl
+  rw [h]
+  simp only [Nat.zero_shiftRight, Nat.zero_and, true_iff]
+  rintro ⟨r, hr, hr2, hlt, -⟩
+  have := hr.two_le
+  omega
+
+theorem met_two_only_four :
+    ¬ ∀ (n : ℕ) (hn : Even n) (h : (n - 2).Prime), False := by
+  intro no
+  exact no 4 (by decide) (by norm_num)
+
+theorem met_crossed_out :
+    ¬ ∀ (m : ℕ) (hm : 3 ≤ m) (ho : m % 2 = 1), False := by
+  intro no
+  exact no 9 (by norm_num) (by norm_num)
+
+theorem met_in_table :
+    ¬ ∀ (limit n : ℕ) (h3 : 3 ≤ n) (hn : n ≤ limit), False := by
+  intro no
+  exact no (10 ^ 8) 99999989 (by norm_num) (by norm_num)
+
+theorem met_mark :
+    ¬ ∀ (L : List ℕ) (i j : ℕ) (hi : i / 64 < L.length), False := by
+  intro no
+  exact no [0, 0] 67 3 (by norm_num)
+
+theorem met_cross_out_pass :
+    ¬ ∀ (limit p : ℕ) (hp : 1 ≤ p)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (m : ℕ) (hm : 3 ≤ m) (ho : m % 2 = 1) (L : List ℕ)
+    (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  exact no (10 ^ 8) 3 (by norm_num) M hM 9 (by norm_num) (by norm_num) _ (List.length_replicate (n := _) (a := 0))
+
+theorem met_stands :
+    ¬ ∀ (n p : ℕ) (hn : 3 ≤ n) (ho : n % 2 = 1) (hp : n < p * p), False := by
+  intro no
+  exact no 7 3 (by norm_num) (by norm_num) (by norm_num)
+
+theorem met_turn :
+    ¬ ∀ (limit p : ℕ) (hp : 3 ≤ p) (ho : p % 2 = 1) (hle : p * p ≤ limit)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (L : List ℕ) (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64)
+    (h : ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      ((L.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+        ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p ∧ r * r ≤ n ∧ r ∣ n)), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  exact no (10 ^ 8) 3 (by norm_num) (by norm_num) (by norm_num) M hM _ (List.length_replicate (n := _) (a := 0)) (clear _ _)
+
+theorem met_sieve_loop :
+    ¬ ∀ (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (E : ℕ → List ℕ → Option (List ℕ))
+    (hE : ∀ p L, E p L = if p * p ≤ limit then do
+        let w ← L[(p - 3) / 2 / 64]?
+        let K ← (if (w >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then M p (p * p) L else some L)
+        E (p + 2) K
+      else some L)
+    (p : ℕ) (hp : 3 ≤ p) (ho : p % 2 = 1) (L : List ℕ) (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64)
+    (h : ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      ((L.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+        ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p ∧ r * r ≤ n ∧ r ∣ n)), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  exact no (10 ^ 8) M hM E hE 3 (by norm_num) (by norm_num) _ (List.length_replicate (n := _) (a := 0)) (clear _ _)
+
+theorem met_sieve :
+    ¬ ∀ (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (E : ℕ → List ℕ → Option (List ℕ))
+    (hE : ∀ p L, E p L = if p * p ≤ limit then do
+        let w ← L[(p - 3) / 2 / 64]?
+        let K ← (if (w >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then M p (p * p) L else some L)
+        E (p + 2) K
+      else some L)
+    (W : Option (List ℕ)) (hW : W = if limit < 3 then some [] else
+      E 3 (List.replicate (((limit - 3) / 2 + 1 + 63) / 64) 0))
+    (Q : ℕ → Option Bool)
+    (hQ : ∀ n, Q n = if n = 0 ∨ n = 1 then some false else if n = 2 then some true
+      else if n % 2 = 0 then some false
+      else do
+        let L ← W
+        let w ← L[(n - 3) / 2 / 64]?
+        some (decide ((w >>> ((n - 3) / 2 % 64)) &&& 1 = 0)))
+    (n : ℕ) (hn : n ≤ limit), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  exact no (10 ^ 8) M hM E hE _ rfl _ (fun _ => rfl) 99999989 (by norm_num)
+
+theorem met_loop_exists :
+    ¬ ∀ {A : Type} (c : ℕ → Prop) [DecidablePred c] (d b : ℕ)
+    (f : ℕ → A → Option A) (hd : 1 ≤ d) (hb : ∀ m, c m → m ≤ b), False := by
+  intro no
+  exact no (A := ℕ) (· ≤ 100) 2 100 (fun m a => some (m + a)) (by norm_num) fun _ h => h
+
+theorem met_beyond :
+    ¬ ∀ (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ 10 then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (E : ℕ → List ℕ → Option (List ℕ))
+    (hE : ∀ p L, E p L = if p * p ≤ 10 then do
+        let w ← L[(p - 3) / 2 / 64]?
+        let K ← (if (w >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then M p (p * p) L else some L)
+        E (p + 2) K
+      else some L)
+    (W : Option (List ℕ)) (hW : W = if 10 < 3 then some [] else
+      E 3 (List.replicate (((10 - 3) / 2 + 1 + 63) / 64) 0))
+    (Q : ℕ → Option Bool)
+    (hQ : ∀ n, Q n = if n = 0 ∨ n = 1 then some false else if n = 2 then some true
+      else if n % 2 = 0 then some false
+      else do
+        let L ← W
+        let w ← L[(n - 3) / 2 / 64]?
+        some (decide ((w >>> ((n - 3) / 2 % 64)) &&& 1 = 0))), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists 10
+  exact no M hM E hE _ rfl _ fun _ => rfl
+
+theorem met_row :
+    ¬ ∀ (Q : ℕ → Option Bool) (q : ℕ → Bool)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (n : ℕ) (hQ : ∀ k ≤ n, Q k = some (q k)) (p : ℕ) (s : List (ℕ × ℕ × ℕ) × ℕ)
+    (r : List (ℕ × ℕ × ℕ))
+    (hr : r = ((List.range' p ((n / 2 + 2 - p) / 2) 2).filter fun p => q p && q (n - p)).map
+      fun p => (n, p, n - p)), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) (fun n => some (decide (Nat.Prime n)))
+  exact no _ (fun n => decide (Nat.Prime n)) I hI 30 (fun _ _ => rfl) 3 ([], 0) _ rfl
+
+theorem met_file :
+    ¬ ∀ (limit : ℕ) (Q : ℕ → Option Bool) (q : ℕ → Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (q n))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s)
+    (n : ℕ) (s : List (ℕ × ℕ × ℕ) × ℕ) (r : List (ℕ × ℕ × ℕ))
+    (hr : r = (List.range' n ((limit + 2 - n) / 2) 2).flatMap fun n =>
+      (if q (n - 2) = true then [(n, 2, n - 2)] else []) ++
+        ((List.range' 3 ((n / 2 + 2 - 3) / 2) 2).filter fun p => q p && q (n - p)).map
+          fun p => (n, p, n - p)), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) (fun n => some (decide (Nat.Prime n)))
+  exact no (10 ^ 8) _ (fun n => decide (Nat.Prime n)) (fun _ _ => rfl) I hI O hO 4 ([], 0) _ rfl
+
+theorem met_in_row :
+    ¬ ∀ (n : ℕ) (h4 : 4 ≤ n) (he : Even n) (a p q : ℕ), False := by
+  intro no
+  exact no 30 (by norm_num) (by decide) 30 7 23
+
+theorem met_pairs :
+    ¬ ∀ (limit : ℕ) (Q : ℕ → Option Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (decide n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) (fun n => some (decide (Nat.Prime n)))
+  exact no (10 ^ 8) _ (fun _ _ => rfl) I hI O hO
+
+theorem met_whole_run :
+    ¬ ∀ (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (E : ℕ → List ℕ → Option (List ℕ))
+    (hE : ∀ p L, E p L = if p * p ≤ limit then do
+        let w ← L[(p - 3) / 2 / 64]?
+        let K ← (if (w >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then M p (p * p) L else some L)
+        E (p + 2) K
+      else some L)
+    (W : Option (List ℕ)) (hW : W = if limit < 3 then some [] else
+      E 3 (List.replicate (((limit - 3) / 2 + 1 + 63) / 64) 0))
+    (Q : ℕ → Option Bool)
+    (hQ : ∀ n, Q n = if n = 0 ∨ n = 1 then some false else if n = 2 then some true
+      else if n % 2 = 0 then some false
+      else do
+        let L ← W
+        let w ← L[(n - 3) / 2 / 64]?
+        some (decide ((w >>> ((n - 3) / 2 % 64)) &&& 1 = 0)))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) _
+  exact no (10 ^ 8) M hM E hE _ rfl _ (fun _ => rfl) I hI O hO
+
+theorem met_finished_run :
+    ¬ ∀ (limit : ℕ) (Q : ℕ → Option Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (decide n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) (fun n => some (decide (Nat.Prime n)))
+  exact no (10 ^ 8) _ (fun _ _ => rfl) I hI O hO
+
+theorem met_wrong_list :
+    ¬ ∀ (Q : ℕ → Option Bool)
+    (hQ : ∀ n ≤ 12, Q n = some (decide (n.Prime ∨ n = 9)))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ 12 then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (12) (fun n => some (decide (Nat.Prime n ∨ n = 9)))
+  exact no _ (fun _ _ => rfl) I hI O hO
+
+theorem met_ten :
+    ¬ ∀ (Q : ℕ → Option Bool) (hQ : ∀ n ≤ 10, Q n = some (decide n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ 10 then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10) (fun n => some (decide (Nat.Prime n)))
+  exact no _ (fun _ _ => rfl) I hI O hO
+
+theorem met_left_out :
+    ¬ ∀ (Q : ℕ → Option Bool) (hQ : ∀ n ≤ 10, Q n = some (decide n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ 10 then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10) (fun n => some (decide (Nat.Prime n)))
+  exact no _ (fun _ _ => rfl) I hI O hO
+
+theorem met_numbers_fit :
+    ¬ ∀ (limit p m n : ℕ) (hl : limit < 2 ^ 32) (hp : p * p ≤ limit)
+    (hm : m ≤ limit) (hn : n ≤ limit), False := by
+  intro no
+  exact no (10 ^ 8) 9999 99999999 (10 ^ 8) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+
+theorem met_words_fit :
+    ¬ ∀ (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → Option (List ℕ))
+    (hM : ∀ p m L, M p m L = if m ≤ limit then do
+        let w ← L[(m - 3) / 2 / 64]?
+        M p (m + 2 * p) (L.set ((m - 3) / 2 / 64) (w ||| 1 <<< ((m - 3) / 2 % 64)))
+      else some L)
+    (E : ℕ → List ℕ → Option (List ℕ))
+    (hE : ∀ p L, E p L = if p * p ≤ limit then do
+        let w ← L[(p - 3) / 2 / 64]?
+        let K ← (if (w >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then M p (p * p) L else some L)
+        E (p + 2) K
+      else some L)
+    (p : ℕ) (hp : 1 ≤ p) (L K : List ℕ) (hL : ∀ w ∈ L, w < 2 ^ 64) (hK : E p L = some K)
+    (w : ℕ) (hw : w ∈ K), False := by
+  intro no
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  obtain ⟨K, hK, hlen, -⟩ := Goldbach.sieve_loop (10 ^ 8) M hM E hE 3 (by norm_num) (by norm_num) _
+    (List.length_replicate (n := _) (a := 0)) (clear _ _)
+  obtain ⟨w, hw⟩ := List.exists_mem_of_length_pos
+    (show 0 < K.length by rw [hlen, List.length_replicate]; norm_num)
+  exact no (10 ^ 8) M hM E hE 3 (by norm_num) _ K (fun w hw => by rw [List.eq_of_mem_replicate hw]; norm_num) hK w hw
+
+theorem met_count_fits :
+    ¬ ∀ (limit : ℕ) (hl : limit < 2 ^ 32) (Q : ℕ → Option Bool) (q : ℕ → Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (q n))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) (fun n => some (decide (Nat.Prime n)))
+  exact no (10 ^ 8) (by norm_num) _ (fun n => decide (Nat.Prime n)) (fun _ _ => rfl) I hI O hO
+
+theorem met_by_gcd :
+    ¬ ∀ (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (n : ℕ) (h2 : 2 ≤ n) (hn : n < m * m), False := by
+  intro no
+  exact no _ _ _ Goldbach.below_101.1 Goldbach.below_101.2.1 Goldbach.below_101.2.2 9973 (by norm_num) (by norm_num)
+
+theorem met_ways :
+    ¬ ∀ (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (n : ℕ) (he : n % 2 = 0) (h6 : 6 ≤ n) (hn : n < m * m), False := by
+  intro no
+  exact no _ _ _ Goldbach.below_101.1 Goldbach.below_101.2.1 Goldbach.below_101.2.2 10000 (by norm_num) (by norm_num) (by norm_num)
+
+theorem met_count :
+    ¬ ∀ (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (limit : ℕ) (Q : ℕ → Option Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (decide n.Prime))
+    (h4 : 4 ≤ limit) (hm : limit < m * m)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (1000) (fun n => some (decide (Nat.Prime n)))
+  exact no _ _ _ Goldbach.below_101.1 Goldbach.below_101.2.1 Goldbach.below_101.2.2
+    1000 _ (fun _ _ => rfl) (by norm_num) (by norm_num) I hI O hO
+
+theorem met_first_to_10000 :
+    ¬ ∀ (n : ℕ) (he : Even n) (h4 : 4 ≤ n) (hn : n ≤ 10000), False := by
+  intro no
+  exact no 10000 (by decide) (by norm_num) (by norm_num)
+
+theorem met_second_to_10000 :
+    ¬ ∀ (n : ℕ) (ho : Odd n) (h3 : 3 ≤ n) (hn : n ≤ 10000), False := by
+  intro no
+  exact no 5777 (by decide) (by norm_num) (by norm_num)
+
+theorem met_second_with_one :
+    ¬ ∀ (n : ℕ) (hn : n = 5777 ∨ n = 5993), False := by
+  intro no
+  exact no 5777 (Or.inl rfl)
+
+theorem met_pairs_of :
+    ¬ ∀ (n c : ℕ) (h : (n, c) ∈ [(4, 1), (6, 1), (8, 1), (10, 2), (30, 3), (10000, 127)]), False := by
+  intro no
+  exact no 30 3 (by decide)
+
+theorem met_printed :
+    ¬ ∀ (limit c : ℕ) (hc : (limit, c) ∈ [(10, 5), (100, 188), (1000, 8222)])
+    (Q : ℕ → Option Bool)
+    (hQ : ∀ n ≤ limit, Q n = some (decide n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then do
+        let a ← Q p
+        let b ← (if a then Q (n - p) else some false)
+        I n (p + 2) (if b then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else some s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
+    (hO : ∀ n s, O n s = if n ≤ limit then do
+        let a ← Q (n - 2)
+        let t ← I n 3 (if a then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)
+        O (n + 2) t
+      else some s), False := by
+  intro no
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (1000) (fun n => some (decide (Nat.Prime n)))
+  exact no 1000 8222 (by decide) _ (fun _ _ => rfl) I hI O hO
+
+theorem applied_sieve : ∃ Q : ℕ → Option Bool, ∀ n ≤ 10 ^ 8, Q n = some (decide n.Prime) := by
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  exact ⟨_, Goldbach.sieve (10 ^ 8) M hM E hE _ rfl _ fun _ => rfl⟩
+
+theorem applied_pairs : ∃ F : List (ℕ × ℕ × ℕ) × ℕ, (∀ n p q, (n, p, q) ∈ F.1 ↔
+        Even n ∧ 4 ≤ n ∧ n ≤ 10 ^ 8 ∧ p.Prime ∧ q.Prime ∧ p ≤ q ∧ p + q = n) ∧
+      F.1.Pairwise (fun a b => a.1 < b.1 ∨ a.1 = b.1 ∧ a.2.1 < b.2.1) ∧ F.2 = F.1.length := by
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) fun n => some (decide n.Prime)
+  obtain ⟨F, -, h⟩ := Goldbach.pairs (10 ^ 8) _ (fun _ _ => rfl) I hI O hO
+  exact ⟨F, h⟩
+
+theorem applied_whole_run : ∃ F : List (ℕ × ℕ × ℕ) × ℕ, (∀ n p q, (n, p, q) ∈ F.1 ↔
+        Even n ∧ 4 ≤ n ∧ n ≤ 10 ^ 8 ∧ p.Prime ∧ q.Prime ∧ p ≤ q ∧ p + q = n) ∧
+      F.1.Pairwise (fun a b => a.1 < b.1 ∨ a.1 = b.1 ∧ a.2.1 < b.2.1) ∧ F.2 = F.1.length := by
+  obtain ⟨M, E, hM, hE⟩ := Goldbach.sieve_run_exists (10 ^ 8)
+  obtain ⟨I, O, hI, hO⟩ := Goldbach.pairs_run_exists (10 ^ 8) _
+  obtain ⟨F, -, h⟩ := Goldbach.whole_run (10 ^ 8) M hM E hE _ rfl _ (fun _ => rfl) I hI O hO
+  exact ⟨F, h⟩
+
+/- Lean itself compares: for every theorem `Goldbach.<name>` with a condition, `met_<name>` must be its negation with
+the conclusion `False`, and must use no axiom but the usual three. -/
+open Lean Meta Elab Command in
+run_cmd liftTermElabM do
+  let env ← getEnv
+  let mut matched := 0
+  let mut free := 0
+  for (n, info) in env.constants.map₁.toList do
+    unless n.getPrefix == `Goldbach && info matches .thmInfo _ && !n.isInternal do continue
+    let conditions ← forallTelescope info.type fun xs _ =>
+      xs.anyM fun x => do isProp (← inferType x)
+    let met := Name.mkSimple s!"met_{n.getString!}"
+    unless conditions do
+      if env.contains met then throwError "{met} has no condition to meet"
+      free := free + 1
+      continue
+    let some found := env.find? met | throwError "{met} is missing"
+    let wanted ← forallTelescope info.type fun xs _ => mkForallFVars xs (mkConst ``False)
+    unless ← withTransparency .reducible (isDefEq found.type (mkNot wanted)) do
+      throwError "{met} has other conditions than {n}"
+    unless (← collectAxioms met).all [``propext, ``Classical.choice, ``Quot.sound].contains do
+      throwError "{met} uses another axiom"
+    matched := matched + 1
+  logInfo m!"{matched} theorems with conditions, each matched; {free} without"

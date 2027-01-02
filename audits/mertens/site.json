@@ -1,0 +1,40 @@
+{
+  "title": "A long sum of 1, 0 and -1, found without adding every term",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "Give every whole number from 1 on a score. The score is 0 when some prime is in the number twice or more. Otherwise it is 1 for an even number of primes and -1 for an odd number. So 1 has the score 1, 7 has -1, 6 has 1 and 12 has 0. M(x) is the sum of the scores from 1 to x; for instance, M(10) is -1. The score is called the Möbius function and M the Mertens function, after Franz Mertens, who published a table of it in 1897. Two programs in the author's `math` repository, one in Python and one in Rust, do two things with M. They find M(x) for a large x from the scores up to a much smaller number u. This is the fast way. And they go through every n up to a limit and look for the n where M(n) divided by the square root of n is highest and where it is lowest. This is the walk. Mertens thought it very probable that this ratio always stays between -1 and 1 after n = 1. This is the Mertens conjecture. Andrew Odlyzko and Herman te Riele proved in 1985 that it is false, without naming an n where it fails. Nobody knows one. Greg Hurst went through every n up to 10^16 and found none, and the walk of these programs goes up to 10^13 at most, so it cannot find one. We claim no new mathematics. What we add is a proof, checked by machine, of seven statements about the methods of the two programs. These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. The operator of this repository, Bruce Jackson, reviewed what the statements mean, but not the mathematics of the proofs. Beside the seven theorems below are sixty more that the model also proved. Eighteen of them show what goes wrong without a condition. Mathlib, the library that these proofs build on, has none of the seven. One of its lemmas comes close to the one on the equation for y; the proofs were allowed to use it, and do not.",
+  "statements": {
+    "Mertens": {
+      "heading": "The fast way, two sieves, two walks and the sum in pieces",
+      "text": "The quotients y/1, y/2 and so on are rounded down to whole numbers; the ratio in the walks is not rounded. The equation for y: for every y from 1 on, M(y/1) + M(y/2) + M(y/3) and so on up to M(y/y) add up to 1. The fast way of the Python program: take a u that is below x and not below the square root of x, a table of the scores up to u, and a table of M up to u. Then the sum that the program builds from these two tables is M(x). The Python sieve: it starts with 1 for every number and finds the primes as it goes. For each prime it turns the sign of every multiple, and puts 0 at every multiple of its square. At the end every number up to the limit has its score. The Rust sieve: it works on a piece of the numbers at a time and uses only the primes up to the square root of the last number in the piece. For each number it multiplies those of these primes that divide it, and turns the sign at each. When the square of one of them divides the number, the result is 0. When the product is smaller than the number, one larger prime is missing, and the sign is turned once more. This too gives the score. The Python walk: it takes the numbers n in blocks, and skips a block when no M(n) in it is above the M of the best n so far, as long as that best M is not below 0. At the end it has the smallest n at which the ratio is highest. The Rust walk: it judges many pieces at once, by the best n from before all of them, and looks again only at a piece that may hold a better one. It ends at the same n. The fast way of the Rust program: it keeps no table of M. Each piece counts from 0, without knowing the M before it, and also counts how often that M is missing. When the scores are right and the pieces are joined in order, the sum is M(x). Here u can be any number below x.",
+      "note": "The theorems are about the methods, and not about the programs' code or its running time. Four things in the code are not covered. The Python program finds u from a cube root that the computer rounds (floating point); that the rounded root is close enough was tested, not proved. The Rust program works with numbers of 64 and 128 bits; only for the products of its sieve is it proved that they never grow too large. It shares its work among threads, and that each job is done once is not proved. And it makes its own list of primes, which the theorems take as right. In the two theorems on the walk the values of M are given, and the theorems hold for any list of whole numbers; the lowest ratio is the highest one after turning every sign. Nothing here says how large M(x) can become. The theorems neither prove nor use that the Mertens conjecture is false. The large values of M that the programs print are not theorems either.",
+      "challenge_sha256": "d86c31a526db79aa1793308a702477034395e92f1041ef091cbbbf3e8e50df61"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the mertens project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/mertens"
+    },
+    {
+      "title": "Mertens function, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Mertens_function"
+    },
+    {
+      "title": "A. M. Odlyzko and H. J. J. te Riele, Disproof of the Mertens conjecture, Journal für die reine und angewandte Mathematik 357, 1985",
+      "url": "https://doi.org/10.1515/crll.1985.357.138"
+    },
+    {
+      "title": "G. Hurst, Computations of the Mertens function and improved bounds on the Mertens conjecture, arXiv:1610.08551",
+      "url": "https://arxiv.org/abs/1610.08551"
+    },
+    {
+      "title": "The On-Line Encyclopedia of Integer Sequences, A002321: the values of M(n) used in the sanity theorems",
+      "url": "https://oeis.org/A002321"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

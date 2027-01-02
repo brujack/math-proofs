@@ -1,0 +1,17 @@
+--- a/fast.rs
++++ b/fast.rs
+@@ -623,3 +623,14 @@
+         }
+     }
+ }
++pub fn dump(x: u64, u: u64, w: u64) {
++    let sum = Sum::new(x, u);
++    let total = mertens_with(x, Settings { u, piece: w, batch: 3, tasks: 5 });
++    let mut out = format!("{x} {u} {w} {total}");
++    for lo in (1..=u).step_by(w as usize) {
++        let jobs = sum.jobs(std::iter::once(lo), 5);
++        let p = jobs.iter().map(|&j| sum.task(j, piece_end(lo, w, u))).fold(PieceSum::default(), |a, b| a + b);
++        out += &format!(" {},{},{}", p.scores, p.inside, p.asked);
++    }
++    println!("{out}");
++}

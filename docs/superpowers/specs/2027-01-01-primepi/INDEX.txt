@@ -1,0 +1,27 @@
+primepi proving campaign: evidence index (spec 2027-01-01-primepi-design, R10)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 9d7f4c275eec67ef563b990013e103420ffec77e for every run
+Engine: opus = claude-opus-5-6 through `claude -p` (the frontier engine), for every run
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in file order. None needed a
+second run or a helper statement: 49 theorems, 49 runs, 63 attempts.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. engines.txt names the engine of each run.
+skeleton.lean.txt: the statements as approved, every body open.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+statements.py.txt: puts the proofs of the closed runs into skeleton.lean.txt and compares the
+result with the library.
+statements.txt: its output.
+inputs.sh.txt: the imports, and the challenge against the skeleton, docstrings included (R2, R11).
+inputs.txt: its output.
+verify.txt: output of scripts/verify_prove_journal.py.
+campaign.log.txt: when each run ended. The first one began at 2027-01-02T01:51:48Z, the last one ended
+at 2027-01-02T03:05:00Z.
+Cost: the worker's own count for the week (`frontier_spent_week` of its /health) was 80.834788 USD
+before the first run and 109.86466800000004 USD after the last. That is the list price of the tokens.
+check.py.txt: the numeric checks of the statements, made before the proofs. It reads the Python
+program from a checkout of the math repo at commit 3f301890.
+check.txt: its output, made again after the proofs.
+runs_exist.lean.txt: applies each headline to a run that meets all its conditions, so that no headline
+is empty. Run with `lake env lean` after the library is built.
+runs_exist.txt: its output.

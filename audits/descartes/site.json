@@ -1,0 +1,40 @@
+{
+  "title": "Circles that touch, and a walk that meets each one once",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "Lay circles in a ring so that they touch each other, and fill every gap with one more circle, without end. Two programs in the author's `math` repository, one in Rust and one in Python, count such circles without remembering the ones they have met. They know a circle by its bend, which is 1 divided by its radius; the ring around the others has a negative bend. They always hold four circles that touch each other. A swap takes one of the four out and puts in the one other circle that touches the remaining three. None of this mathematics is new here. René Descartes gave the rule for the four bends in letters of November 1643 to Elisabeth of Bohemia, after she had sent him her solution of the problem of three circles. Frederick Soddy found the rule again in 1936. Jeffrey Lagarias, Colin Mallows and Allan Wilks gave the same rule for the places of the circles. The tree of swaps, and the whole numbers in it, are in a paper of Ronald Graham, Lagarias, Mallows, Wilks and Catherine Yan. What we add is a proof, checked by machine, of six statements about these circles and about the walk that the programs take. These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. The operator of this repository, Bruce Jackson, reviewed what the statements mean, but not the mathematics of the proofs. Beside the six theorems below are twenty-six more that the model also proved. Eight of them show what goes wrong without a condition. Mathlib, the library that these proofs build on, has none of the six; the theorem of Descartes in it is his rule of signs, which is another theorem.",
+  "statements": {
+    "Descartes": {
+      "heading": "Descartes' rule, the other circle, the walk, whole numbers and three counts",
+      "text": "Take four circles that touch each other, where one may be a ring around the others. First, the square of the sum of their bends is twice the sum of the squares of the bends. Second, the same rule holds for the places: write the centre of each circle as a complex number and multiply it by the bend. Third, take one of the four away. A circle that touches the remaining three is the one taken away, or the one other circle. The bend of that other circle is twice the sum of the three bends minus the old bend, and its bend times its place follows the same rule. When this gives the bend 0, the other one is a straight line, and only the old circle touches the three. Fourth, the walk. Let the bends of the first four circles be whole numbers, and let the four be reduced, which means that no swap makes the largest bend smaller. Then the walk with a limit n takes every circle with a positive bend up to n that swaps can reach from the first four, and it takes none of them twice. Fifth, let the bends of the first four be whole numbers, one of them negative and the other three positive. Then, after any row of swaps, the four circles at hand touch each other, and their bends are whole numbers and not 0. Sixth, start from a ring of bend -1 with circles of bend 2, 2 and 3 in it. The circles with a positive bend that swaps can reach are 8 up to bend 10, 168 up to bend 100 and 3,328 up to bend 1,000.",
+      "note": "The theorems are about the circles that swaps can reach from the first four. They do not say that these circles fill the ring, or that no two of them overlap. None of the first four may be a straight line. Nothing here says how fast the count grows. The walk in the theorem takes its circles in another order than the programs do. The theorems are about exact places, and the programs round them. They are about the method, and not about the programs' code or its running time. From four circles that are not reduced the walk can miss a circle, and one of the other theorems gives such a case.",
+      "challenge_sha256": "7adc179e994fdad6ca5a867e0a6de3977687a28a84f008672c664143b3d31dd8"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the descartes project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/descartes"
+    },
+    {
+      "title": "Descartes' theorem, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Descartes%27_theorem"
+    },
+    {
+      "title": "F. Soddy, The Kiss Precise, Nature 137, 1936",
+      "url": "https://doi.org/10.1038/1371021a0"
+    },
+    {
+      "title": "J. C. Lagarias, C. L. Mallows and A. R. Wilks, Beyond the Descartes Circle Theorem, arXiv:math/0101066",
+      "url": "https://arxiv.org/abs/math/0101066"
+    },
+    {
+      "title": "R. L. Graham, J. C. Lagarias, C. L. Mallows, A. R. Wilks and C. H. Yan, Apollonian circle packings: number theory, Journal of Number Theory 100, 2003",
+      "url": "https://doi.org/10.1016/S0022-314X%2803%2900015-5"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

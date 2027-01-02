@@ -1,7 +1,8 @@
 # triangle: every triangle that fits three given parts, when nothing is rounded
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve all seven: the sq, triangle and pi specs, the prime, twin-primes and goldbach designs, and scheduling the Chudnovsky audit with the change to our tool?"
 - **Requested by:** the operator, 2027-01-01: "Yes, pi is an interesting change", to the question "Do you approve all five: the amicable and collatz specs, the sq, triangle and pi designs, and my preparing an audit of the public Chudnovsky proof?" The design that this approved also proposed the citation ban of section 1.
 
 ## Problem
@@ -307,22 +308,19 @@ Reviewed at commit: `db28d273` (the first draft, with 38 statements)
 Finding: no headline is false, and all six match the program. (1) `Triangle.how_many` counted with `Set.ncard`, which is 0 for an infinite set too, so "= 0" did not say "none". (2) The docstring of `Triangle.near_tangent` and section 3 left out conditions: the program gives its one answer with a right angle only for an angle below 90 degrees and an `x` shorter than `y`. And "the program refuses only where there is none" was false, because it also refuses sides that are too large, too small or too far apart. (3) The perimeter, which the program prints, was covered by no theorem and not named as a gap.
 Assumption: none that is uncertain in the statements.
 Changes: (1) the theorem counts with `Set.encard`, which is infinite for an infinite set, and section 2 says so; (2) both conditions are in the docstring and in section 3, section 3 speaks of the formulas and their tests, and section 4, R7, N1 and the project README name the refusals; (3) section 4, R7, N1 and the project README name the perimeter.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: the reviewer proved eleven theorems from the skeleton alone, without a helper, in 8 to 75 lines: `Triangle.area`, `Triangle.third_side_sharp`, `Triangle.ambiguous`, `Triangle.two_angles`, `Triangle.drawn`, `Triangle.how_many`, `Triangle.half_angle`, `Triangle.fits`, `Triangle.line_steps`, `Triangle.with_angles` and `Triangle.laws`. (1) The docstring of `Triangle.area` and section 7 named a lemma that is not the best one. (2) Section 6 did not say why there is one answer for an angle below 90 degrees and `x ≥ y`. Section 3 spoke of the README's table without showing it, and did not say that places in the plane are not counted. Section 2 did not say that `r` in `F p q r` is the side opposite the angle.
 Assumption: a proof of 50 to 75 lines fits into one reply of 32,000 tokens, reasoning included. The worker has since closed proofs of up to 327 lines within that limit (`PerfectNumbers.game`).
 Changes: (1) the docstring and section 7 name `Affine.Simplex.volume_eq_volume_real_closedInterior`, `Complex.finrank_real_complex`, `Affine.Triangle.volume_eq_mul_sin` and `Affine.Simplex.convexHull_eq_closedInterior`, and the draft has the reviewer's proof; (2) sections 2, 3 and 6 say all of this, and so do the docstrings of `Triangle.how_many` and `Triangle.half_angle` for their part.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. (1) As (1) of Goal-Fit, with a compiled repair. (2) As the docstring in (2) of Goal-Fit. (3) Two inner loops of `check.py.txt` had no count, and it passed with either of them emptied: the only comparison of the entries of `Triangle.ambiguous`, and that of the calculated sides in `Triangle.two_angles`. Under `python3 -O` it would compare nothing.
 Assumption: that the worker can close all statements. The Ergonomics reviewer then proved the six hardest and five more.
 Changes: (1) and (2) as above; (3) both loops and the README's examples are counted, the check was run with twelve loops emptied, one at a time, and failed each time, and it refuses to run under `-O`.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -337,9 +335,9 @@ Report: [round1.md](2027-01-01-triangle-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the docstring of `Triangle.three_sides` speaks of the test and the formulas and names the refusals; only comments changed in skeleton and draft | unjudged | |
-| F1.2 | Fixed | the Problem section says "at most half a dot from the line" | unjudged | |
-| F1.3 | Fixed | section 1 names the words searched for | unjudged | |
-| F1.4 | Fixed | Verification says which cases the check leaves out | unjudged | |
+| F1.1 | Fixed | the docstring of `Triangle.three_sides` speaks of the test and the formulas and names the refusals; only comments changed in skeleton and draft | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | the Problem section says "at most half a dot from the line" | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | section 1 names the words searched for | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.4 | Fixed | Verification says which cases the check leaves out | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

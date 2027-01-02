@@ -23,13 +23,6 @@ places nearest to the fences, and the fast way in pieces. Small checks show that
 they claim and that their conditions are needed.
 -/
 
-set_option linter.unnecessarySeqFocus false
-set_option linter.unreachableTactic false
-set_option linter.unusedSectionVars false
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unusedVariables false
-
 public section
 
 /-- The scores of the divisors of `n` add up to 1 for `n = 1` and to 0 for every larger `n`. -/
@@ -104,6 +97,11 @@ theorem Mertens.large_terms (y u : ℕ) (hy : 1 ≤ y) :
         ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n =
       ∑ k ∈ Finset.Icc 1 (y / (u + 1)),
         ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n := by
+  sorry
+
+/-- The largest `i` of the fast way lies inside the table of scores exactly when `u` is at least the root of
+`x`. So the condition of `Mertens.fast` is the exact one for the program. -/
+theorem Mertens.table_enough (x u : ℕ) : x / (u + 1) ≤ u ↔ Nat.sqrt x ≤ u := by
   sorry
 
 /-- The fast way before the small terms are grouped. This step holds for every `u` below `x`. -/
@@ -397,18 +395,18 @@ theorem Mertens.two_loops (top below L r : ℕ) (hr : r ≤ L) (hL : L ≤ below
 
 /-- `Mertens.two_loops` needs `r ≤ L`: otherwise the first loop takes an `i` that is not asked for. -/
 theorem Mertens.two_loops_beyond :
-    ∑ i ∈ Finset.Icc 1 1, ∑ k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) ≠
-      ∑ i ∈ Finset.Icc 1 2, ∑ k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) +
+    ∑ i ∈ Finset.Icc 1 1, ∑ _k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) ≠
+      ∑ i ∈ Finset.Icc 1 2, ∑ _k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) +
         ∑ k ∈ Finset.Icc 2 (2 / (2 + 1)),
-          ∑ i ∈ Finset.Icc (max (1 / k + 1) (2 + 1)) (min (2 / k) 1), (1 : ℤ) := by
+          ∑ _i ∈ Finset.Icc (max (1 / k + 1) (2 + 1)) (min (2 / k) 1), (1 : ℤ) := by
   sorry
 
 /-- `Mertens.two_loops` needs `L ≤ below`: otherwise a pair with `k = 1` is missed. -/
 theorem Mertens.two_loops_one :
-    ∑ i ∈ Finset.Icc 1 1, ∑ k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) ≠
-      ∑ i ∈ Finset.Icc 1 0, ∑ k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) +
+    ∑ i ∈ Finset.Icc 1 1, ∑ _k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) ≠
+      ∑ i ∈ Finset.Icc 1 0, ∑ _k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) +
         ∑ k ∈ Finset.Icc 2 (1 / (0 + 1)),
-          ∑ i ∈ Finset.Icc (max (0 / k + 1) (0 + 1)) (min (1 / k) 1), (1 : ℤ) := by
+          ∑ _i ∈ Finset.Icc (max (0 / k + 1) (0 + 1)) (min (1 / k) 1), (1 : ℤ) := by
   sorry
 
 /-- Splitting the `i` over `T` tasks, each with every `T`-th one, leaves the sum as it is. -/
@@ -430,19 +428,14 @@ theorem Mertens.before (u w : ℕ) (hw : 1 ≤ w) (s : ℕ → ℤ) (B : ℕ →
     B j = ∑ n ∈ Finset.Icc 1 (min (j * w) u), s n := by
   sorry
 
-/-- After the last piece the running total is the sum of all scores up to `u`. Rust returns it as M(x) when
-`u` is `x`. -/
-theorem Mertens.all_pieces (u w : ℕ) (hw : 1 ≤ w) (hu : 1 ≤ u) (s : ℕ → ℤ) (B : ℕ → ℤ) (hB₀ : B 0 = 0)
-    (hB : ∀ j, B (j + 1) = B j + ∑ n ∈ Finset.Icc (1 + j * w) (min (1 + j * w + w - 1) u), s n) :
-    B ((u - 1) / w + 1) = ∑ n ∈ Finset.Icc 1 u, s n := by
-  sorry
-
-/-- The fast way without a table, as in Rust. Piece `j` goes from `a j` to `z j`, and `t j q` counts from 0
-at its start. `I j` is what the piece adds with its own counts, and `A j` how often its start `B j` is
-missing. A piece that starts up to the root of `x` goes through every `i`; a later one goes through the
-pairs `(i, k)` in two loops, split at any `r j`. Joined as `I j + B j * A j`, the pieces give M(x). -/
-theorem Mertens.pieces (x u w : ℕ) (hu : Nat.sqrt x ≤ u) (hux : u < x) (hw : 1 ≤ w) (s : ℕ → ℤ)
-    (hs : ∀ n, 1 ≤ n → n ≤ u → s n = ArithmeticFunction.moebius n)
+/-- The fast way without a table, as in Rust. The scores `s` must be right up to `u`, where the pieces end,
+and up to `x / (u + 1)`, the largest `i`; the program sieves the two parts apart. Piece `j` goes from `a j`
+to `z j`, and `t j q` counts from 0 at its start. `I j` is what the piece adds with its own counts, and `A
+j` how often its start `B j` is missing. A piece that starts up to the root of `x` goes through every `i`; a
+later one goes through the pairs `(i, k)` in two loops, split at any `r j`. Joined as `I j + B j * A j`, the
+pieces give M(x), for every `u` below `x`. -/
+theorem Mertens.pieces (x u w : ℕ) (hux : u < x) (hw : 1 ≤ w) (s : ℕ → ℤ)
+    (hs : ∀ n, 1 ≤ n → n ≤ max u (x / (u + 1)) → s n = ArithmeticFunction.moebius n)
     (a z : ℕ → ℕ) (ha : ∀ j, a j = 1 + j * w) (hz : ∀ j, z j = min (a j + w - 1) u)
     (t : ℕ → ℕ → ℤ) (ht : ∀ j q, t j q = ∑ n ∈ Finset.Icc (a j) q, s n)
     (B : ℕ → ℤ) (hB₀ : B 0 = 0) (hB : ∀ j, B (j + 1) = B j + t j (z j))
@@ -452,7 +445,7 @@ theorem Mertens.pieces (x u w : ℕ) (hu : Nat.sqrt x ≤ u) (hux : u < x) (hw :
         ∑ q ∈ Finset.Icc (a j) (min (z j) (x / i / (Nat.sqrt (x / i) + 1))),
           ((x / i / q - x / i / (q + 1) : ℕ) : ℤ) * t j q))
     (hA : ∀ j, a j ≤ Nat.sqrt x → A j = ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i *
-      (∑ k ∈ Finset.Icc (x / i / (z j + 1) + 1) (min (x / i / a j) (Nat.sqrt (x / i))), 1 +
+      (∑ _k ∈ Finset.Icc (x / i / (z j + 1) + 1) (min (x / i / a j) (Nat.sqrt (x / i))), 1 +
         ((x / i / a j - x / i / (min (z j) (x / i / (Nat.sqrt (x / i) + 1)) + 1) : ℕ) : ℤ)))
     (hI' : ∀ j, Nat.sqrt x < a j → I j =
       ∑ i ∈ Finset.Icc 1 (r j), ∑ k ∈ Finset.Icc (x / (z j + 1) / i + 1) (x / a j / i),
@@ -461,18 +454,13 @@ theorem Mertens.pieces (x u w : ℕ) (hu : Nat.sqrt x ≤ u) (hux : u < x) (hw :
           ∑ i ∈ Finset.Icc (max (x / (z j + 1) / k + 1) (r j + 1)) (min (x / a j / k) (x / (u + 1))),
             s i * t j (x / (i * k)))
     (hA' : ∀ j, Nat.sqrt x < a j → A j =
-      ∑ i ∈ Finset.Icc 1 (r j), ∑ k ∈ Finset.Icc (x / (z j + 1) / i + 1) (x / a j / i), s i +
+      ∑ i ∈ Finset.Icc 1 (r j), ∑ _k ∈ Finset.Icc (x / (z j + 1) / i + 1) (x / a j / i), s i +
         ∑ k ∈ Finset.Icc 2 (x / a j / (r j + 1)),
           ∑ i ∈ Finset.Icc (max (x / (z j + 1) / k + 1) (r j + 1)) (min (x / a j / k) (x / (u + 1))),
             s i) :
     ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i -
         ∑ j ∈ Finset.range ((u - 1) / w + 1), (I j + B j * A j) =
       ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n := by
-  sorry
-
-/-- The largest `i` of the fast way lies inside the table of scores exactly when `u` is at least the root of
-`x`. So the condition of `Mertens.fast` is the exact one for the program. -/
-theorem Mertens.table_enough (x u : ℕ) : x / (u + 1) ≤ u ↔ Nat.sqrt x ≤ u := by
   sorry
 
 /-- The whole Python program for `x` from 2 on: the limit `u` from the corrected cube root of `x * x`, the
@@ -505,11 +493,11 @@ theorem Mertens.short_lines_for_forty :
       ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n) = [-7, -4, -3, -1] := by
   sorry
 
-/-- M(40) = 0, through the fast way with a sieve up to 9. -/
+/-- M(40) = 0, as the README finds by hand. -/
 theorem Mertens.forty : ∑ n ∈ Finset.Icc 1 40, ArithmeticFunction.moebius n = 0 := by
   sorry
 
-/-- M(100) = 1, through the fast way with a sieve up to 10. -/
+/-- M(100) = 1, as in the README's table. -/
 theorem Mertens.hundred : ∑ n ∈ Finset.Icc 1 100, ArithmeticFunction.moebius n = 1 := by
   sorry
 
@@ -533,6 +521,18 @@ theorem Mertens.fast_below_root :
       ∑ n ∈ Finset.Icc 1 12, ArithmeticFunction.moebius n := by
   sorry
 
+/-- `Mertens.pieces` needs right scores up to `x / (u + 1)` and not only up to `u`: with `x = 12` and `u =
+2` the one piece goes from 1 to 2, and a wrong score of 4 makes the sum wrong. -/
+theorem Mertens.pieces_short_table (s t : ℕ → ℤ)
+    (hs : ∀ n, s n = if n = 4 then 1 else ArithmeticFunction.moebius n)
+    (ht : ∀ q, t q = ∑ n ∈ Finset.Icc 1 q, s n) :
+    ∑ i ∈ Finset.Icc 1 (12 / (2 + 1)), s i - ∑ i ∈ Finset.Icc 1 (12 / (2 + 1)), s i *
+        (∑ k ∈ Finset.Icc (12 / i / (2 + 1) + 1) (min (12 / i / 1) (Nat.sqrt (12 / i))), t (12 / i / k) +
+          ∑ q ∈ Finset.Icc 1 (min 2 (12 / i / (Nat.sqrt (12 / i) + 1))),
+            ((12 / i / q - 12 / i / (q + 1) : ℕ) : ℤ) * t q) ≠
+      ∑ n ∈ Finset.Icc 1 12, ArithmeticFunction.moebius n := by
+  sorry
+
 /-- `Mertens.fast` needs `u < x`: with `u = x = 1` nothing is added, and M(1) = 1. -/
 theorem Mertens.fast_all_sieved (S : ℕ → ℤ) :
     ∑ i ∈ Finset.Icc 1 (1 / (1 + 1)), ArithmeticFunction.moebius i * S (1 / i) ≠
@@ -550,10 +550,6 @@ theorem Mertens.walk_exists (t : ℕ → ℤ) (lo hi w : ℕ) : ∃ b : ℕ → 
         (List.range' (lo + j * w) (min (lo + j * w + w) (hi + 1) - (lo + j * w))).foldl
           (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) (b j)
       else b j := by
-  sorry
-
-/-- `Mertens.walk` needs `lo ≤ hi`: otherwise there is no place to return. -/
-theorem Mertens.walk_no_steps : ¬ ∃ m : ℕ, 2 ≤ m ∧ m ≤ 1 := by
   sorry
 
 /-- `Mertens.walk` needs `1 ≤ lo`: from step 0 the comparison keeps 0 even when step 1 is higher. -/

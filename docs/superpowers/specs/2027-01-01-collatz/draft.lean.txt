@@ -259,6 +259,31 @@ theorem Collatz.table_broken_off : ∃ (T : ℕ → ℕ) (B : (ℕ → ℕ) → 
     fun _ => rfl, fun n _ => ?_, rfl, by decide⟩
   simp
 
+/-- `Collatz.table` needs `M ≤ N`. With `N = 1`, a list with a place for 1 alone, and two turns, the other
+conditions hold, and 2, which had its turn, has no entry. -/
+theorem Collatz.table_too_short : ∃ (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
+    (p : ℕ → ℕ), (∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) ∧
+      (∀ c b P, B c b P = P.reverse.zipIdx.foldl
+        (fun c x => if x.1 ≤ 1 then Function.update c x.1 (b + x.2 + 1) else c) c) ∧
+      (∀ m, C 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < 2, IsLeast {k | T^[k] (n + 1) ≤ 1 ∧ C n (T^[k] (n + 1)) ≠ 0} (p n)) ∧
+      (∀ n < 2, C (n + 1) =
+        B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))) ∧
+      C 2 2 = 0 := by
+  refine ⟨fun n => if n % 2 = 1 then 3 * n + 1 else n / 2, _, fun _ m => if m = 1 then 1 else 0,
+    fun n => n, fun _ => rfl, fun _ _ _ => rfl, fun _ => rfl, ?_, ?_, by decide⟩
+  · intro n hn
+    interval_cases n
+    · exact ⟨by decide, fun _ _ => Nat.zero_le _⟩
+    · refine ⟨by decide, fun k hk => ?_⟩
+      rcases k with _ | k
+      · exact absurd hk.1 (by decide)
+      · exact Nat.succ_le_succ (Nat.zero_le k)
+  · intro n hn
+    interval_cases n
+    · rfl
+    · rfl
+
 /-- A walk of the Python program is over, at the latest, when it falls below the number where it set out. -/
 theorem Collatz.stops_early (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
     (p : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)

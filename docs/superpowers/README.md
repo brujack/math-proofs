@@ -43,7 +43,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `factorial`: the prime swing formula, both sieves and the whole method | [spec](specs/2027-01-01-factorial-design.md) | Done: PR1 math-proofs#83, PR2 math-proofs#84, records math-proofs#85 |
 | 2027-01-01 | `perfect-numbers`: Euclid and Euler, the Lucas-Lehmer test and the whole method | [spec](specs/2027-01-01-perfect-numbers-design.md) | Done: PR1 math-proofs#86, PR2 math-proofs#87, records math-proofs#89 |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Draft, reviewed; waits for approval |
-| 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Draft, in review |
+| 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Draft, reviewed; waits for approval |
 | 2027-01-01 | `mertens`: the sum of the scores of 1 to x, the fast way to it, two sieves and a walk that misses no record | [spec](specs/2027-01-01-mertens-design.md) | Approved; PR1 (the proofs) in progress |
 | 2027-01-01 | `primepi`: four ways to count the primes up to x, each proved as the program does it | [spec](specs/2027-01-01-primepi-design.md) | Approved; its proofs follow those of `mertens` |
 | 2027-01-01 | `descartes`: four circles that touch, and a walk that meets each circle once | [spec](specs/2027-01-01-descartes-design.md) | Approved; PR1 merged (math-proofs#90); PR2 (audit) in progress |

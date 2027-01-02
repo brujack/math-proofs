@@ -34,7 +34,7 @@ What a program does is a condition of its theorem:
 - **One turn of the Rust loop.** `S` takes the number at hand and the path so far. An even number is halved. For an odd one, `3 * x + 1` is the next number when it is below `U`, which is 2^64. Otherwise the program goes on with the wide step `W`, whose odd steps keep the remainder by `V`, which is 2^128, as a release build does, for `A x` steps, until a number is below `U` again. The path gets `A x` times the placeholder `U - 1`.
 - **The record loop.** `hR` keeps the largest length so far, -1 at the start, and adds a number to the result when its length is larger. The Python program takes the length from the list. The Rust program takes what the walk returns: the entry where it stopped plus the length of the path, less 1.
 
-Three things are particular to Lean. Subtraction of whole numbers stops at 0. It is used only where nothing is cut off: an entry that is not 0 less 1, `p - j` with `j` at most `p`, and `U - 1`. `A x` is the smallest number of a set that Lean takes as 0 when the set is empty, that is, when the wide walk never falls below `U`; the Rust program would then never leave its inner loop. And a remainder by `V = 0` would be the number itself, but no walk stays below 0.
+Three things are particular to Lean. Subtraction of whole numbers stops at 0. It is used only where nothing is cut off: an entry that is not 0 less 1, `p - j` with `j` at most `p`, and `U - 1`, except in `Collatz.table_broken_off`, where `C 2 2 - 1` is cut off to 0 and this changes nothing. `A x` is the smallest number of a set that Lean takes as 0 when the set is empty, that is, when the wide walk never falls below `U`; the Rust program would then never leave its inner loop. And a remainder by `V = 0` would be the number itself, but no walk stays below 0.
 
 ### 3. The headline theorems
 
@@ -126,7 +126,7 @@ In words:
 - **`Collatz.rust_records`**: in a finished run of the Rust program the list was right after every turn, and the result holds exactly the record holders, as in Python. This is with its 64-bit and 128-bit words, its placeholders and the length that its walk returns. The sizes of the words are two numbers `U` and `V`. There are two conditions on them: `N + 1` is below `U`, and no walk reaches `V`.
 - **`Collatz.records_to_1000`**: the result of a finished run of the Python program for `N = 1000` is the list of 20 pairs that the reference page prints. There is such a run, by `Collatz.home_to_1000` and `Collatz.finishes`.
 
-The first three do not use the rule of the walk, so they are stated for any step `T`: they are as true for 5n + 1 or for any other rule. They are about the method of the list, and the Collatz rule is one case. The rule is the condition `hT` of the other two. The README of the project and the page on the audit site say so.
+The first three do not use the rule of the walk, so they are stated for any step `T`: they are as true for 5n + 1 or for any other rule. They are about the method of the list, and the Collatz rule is one case. The rule is the condition `hT` of the other two. The README of the project and the page on the audit site will say so.
 
 ### 4. What they do not say
 
@@ -141,7 +141,7 @@ The first three do not use the rule of the walk, so they are stated for any step
 - **A wrong step that does no harm.** The theorems are about the list and the result, so they do not say that no step could be left out.
 - **The programs' code**, the command line, the files and the warnings.
 
-The project README says all of this in its list "Not covered" but the items about the Rust run that is not over, about the Rust result for 1,000 and about a wrong step that does no harm. It says with the five headlines which of them is about a finished run, and that the one for 1,000 is about Python.
+The project README will say all of this in its list "Not covered" but the items about the Rust run that is not over, about the Rust result for 1,000 and about a wrong step that does no harm. It will say with the five headlines which of them is about a finished run, and that the one for 1,000 is about Python.
 
 ### 5. Conditions and their counterexamples
 
@@ -150,6 +150,7 @@ The project README says all of this in its list "Not covered" but the items abou
 | Condition | Without it | Theorem |
 | --------- | ---------- | ------- |
 | `hp` in `Collatz.table` and `Collatz.records` | with all walks broken off at once, 2 has no entry, and the result leaves it out | `Collatz.table_broken_off` |
+| `hM` in `Collatz.table`; `Collatz.rust_run` has the same condition | for `N = 1` and `M = 2`, 2 had its turn and has no place in the list, so it has no entry | `Collatz.table_too_short` |
 | `hV` in `Collatz.rust_records` | for `N = 3`, with words below 5 and wide words below 12, 16 is read as 4, and 3 gets the length 5 | `Collatz.rust_too_narrow` |
 | `hU` in `Collatz.rust_records` | for `N = 6`, with words below 7, the placeholder 6 has a place in the list, and the record holder 6 is left out | `Collatz.rust_list_too_long` |
 | `h1`, that 1 has an entry, in `Collatz.turn` | with an entry only for 2, the walk of 1 passes 4 and comes to 2, and 1 would get the length 3 | `Collatz.turn_without_one` |
@@ -160,7 +161,6 @@ The project README says all of this in its list "Not covered" but the items abou
 These have no counterexample of their own:
 
 - `hp` in `Collatz.records_to_1000` is the one of `Collatz.records` with `N = 1000`, and `hq` in `Collatz.rust_records` and `Collatz.rust_run` is the same condition for the other loop. Both say only where a loop stops.
-- `hM` in `Collatz.table` and `Collatz.rust_run` says that the numbers that had their turn have a place in the list, as in both programs.
 - `hU` and `hV` in `Collatz.overflow`, `Collatz.overflow_walk`, `Collatz.overflow_wide`, `Collatz.overflow_on_walk`, `Collatz.rust_run`, `Collatz.rust_finishes` and `Collatz.fill_same` are those of `Collatz.rust_records`, or weaker ones. These theorems are steps to it.
 - The small conditions of the other steps, such as `0 < n` in `Collatz.stays_positive`, say which numbers they are about.
 
@@ -178,11 +178,11 @@ For the Rust program, look at the numbers passed above the 64 bits. Each of them
 
 Every proof body comes from the worker, with `worker_client.py prove collatz <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-collatz/skeleton.lean.txt) (sha256 `9d25939f889e64b19a94248514e20ea84bc2ccf4994071d9d1fda9202df47f59`) as `collatz/Collatz/Basic.lean`: the imports, all 44 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-collatz/skeleton.lean.txt) (sha256 `09245604b3dff7e34df2b5346ce1848f5fbbd823c8f7b7af2efd070cb2112c0f`) as `collatz/Collatz/Basic.lean`: the imports, all 45 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
-The draft has about 1,160 lines and no helper statements. These are its longest proofs, in lines of the body:
+The draft has about 1,190 lines and no helper statements. These are its longest proofs, in lines of the body:
 
 | Theorem | Body |
 | ------- | ---- |
@@ -200,9 +200,9 @@ All others take 20 lines or less; `Collatz.finishes` takes 18, `Collatz.records`
 
 `Collatz.records_to_1000` is easy mathematics but a heavy calculation: one pass over all 1,000 numbers goes too deep for Lean's kernel unless an option is raised. So the calculation stands above it in pieces. `Collatz.count_on` counts a length by hand. `Collatz.count_one_way` puts this count into a form that Lean can work out. `Collatz.counts_end` shows that the count ends for every number up to 1,000. `Collatz.loop_to_250`, `Collatz.loop_to_500`, `Collatz.loop_to_750` and `Collatz.loop_to_1000` are the record loop over 250 numbers each, where each begins with what the last one ended with. In the draft these five calculations have the same three lines: put in the step, put in `Collatz.count_one_way`, and `decide +kernel`, without any option. `Collatz.records_to_1000` then puts the blocks together.
 
-The worker checks the whole file in each attempt, in three stages with one limit of 300 seconds: build, replay and syntax. So each calculation above a theorem is done three times in every attempt on it. That is why the heavy calculations stand at the end of the file, from `Collatz.lengths` on, and the Rust theorems, which do not need them, stand before. Measured on `claude` with the draft, build, replay and syntax took 17, 19 and 23 seconds for the whole file, 59 together. For the file as far as `Collatz.count_one_way`, before the calculations, they took 4, 6 and 10 seconds, 20 together.
+The worker checks the whole file in each attempt, in three stages with one limit of 300 seconds: build, replay and syntax. So each calculation above a theorem is done three times in every attempt on it. That is why the heavy calculations stand at the end of the file, from `Collatz.lengths` on, and the Rust theorems, which do not need them, stand before. Measured on `claude` with the draft, then of 44 theorems, build, replay and syntax took 17, 19 and 23 seconds for the whole file, 59 together. For the file as far as `Collatz.count_one_way`, before the calculations, they took 4, 6 and 10 seconds, 20 together.
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-collatz/draft.lean.txt) (sha256 `417c1cec754a5cebbe721f6509cec621a060c8c639b6bfe8c7af1d8f44d3fddf`). The worker is not sent them.
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-collatz/draft.lean.txt) (sha256 `ba09ea10c13d9c6a4fbda445e1668af98876c8b79239547d69e29daf89385bb5`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-collatz/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output.
 
@@ -223,9 +223,10 @@ Done already, about the `math` repo's `collatz/` as of its commit `3f301890`, th
   - **Rust in small words.** No whole scan that the machine can do in a minute passes 2^64. So the check compiles the same source once more, with `u8` in place of `u64` and `u16` in place of `u128`. For five limits up to 254 the list and the returned length agree after each of 387 turns; 61 of these turns take the way through the wide words. In the others the walk stays small or meets an entry before.
   - **Wrong programs.** Nine wrong variants of the statements are caught, among them a path read from the wrong end, ties as records, and no placeholders. By hand, four changes to `lib.rs` were tried, and the check failed each time: the placeholder 0, one placeholder too few, `>=` in the record test, and a returned length that is one too large. With each of four loops of the check emptied, it failed too.
 - The highest point of all starts up to 10^12, for `hV`: `peak.rs.txt` took 84 seconds on 44 threads and found the record of Roosendaal's table. It is no part of `check.py.txt`.
-- In a scratch clone, the draft as the library and the five statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`, and the README checker passes with the project README. No proof uses an axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
+- In a scratch clone, the draft as the library and the five statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`. No proof uses an axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
+- The audit's check C10 replays the library with lean4lean (revision `23fd0341`). On the compiled draft, then of 44 theorems, it took 30 seconds for 141 declarations, the slowest under 6. The audit's limit is 3,600 seconds for a module.
 
-Still to do: the same gates and `make test` on PR1, and the audit on two processor models. An agent runs `make fidelity` outside `agent-box`, with the guard's stated reason, because its `bwrap` cannot run inside another one.
+Still to do: the same gates, the check of the project README and `make test` on PR1, and the audit on two processor models. An agent runs `make fidelity` outside `agent-box`, with the guard's stated reason, because its `bwrap` cannot run inside another one.
 
 ## Requirements
 
@@ -233,9 +234,9 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R2.** `[PR1]` `collatz/challenge/CollatzChallenge.lean` declares exactly the five theorems `Collatz.table`, `Collatz.finishes`, `Collatz.records`, `Collatz.rust_records` and `Collatz.records_to_1000` with the statements and the docstrings that they have in `docs/superpowers/specs/2027-01-01-collatz/skeleton.lean.txt`, and `collatz/comparator.json` lists those five in `theorem_names`.
 - **R3.** `[PR1]` `collatz/forbidden.json` is `{"forbidden": {}}`.
 - **R4.** `[PR1]` The library `Collatz` proves the five theorems `Collatz.table`, `Collatz.finishes`, `Collatz.records`, `Collatz.rust_records` and `Collatz.records_to_1000`, with the statements copied verbatim from the challenge.
-- **R5.** `[PR1]` The library `Collatz` proves the seven counterexamples `Collatz.back_fill_past_one`, `Collatz.turn_without_one`, `Collatz.table_broken_off`, `Collatz.count_on_gives_up`, `Collatz.highest_from_one`, `Collatz.rust_too_narrow` and `Collatz.rust_list_too_long` with the statements they have in `docs/superpowers/specs/2027-01-01-collatz/skeleton.lean.txt`.
+- **R5.** `[PR1]` The library `Collatz` proves the eight counterexamples `Collatz.back_fill_past_one`, `Collatz.turn_without_one`, `Collatz.table_broken_off`, `Collatz.table_too_short`, `Collatz.count_on_gives_up`, `Collatz.highest_from_one`, `Collatz.rust_too_narrow` and `Collatz.rust_list_too_long` with the statements they have in `docs/superpowers/specs/2027-01-01-collatz/skeleton.lean.txt`.
 - **R6.** `[PR1]` The library `Collatz` proves `Collatz.stays_positive`, `Collatz.halving_follows`, `Collatz.circle`, `Collatz.length_one`, `Collatz.length_next`, `Collatz.back_fill`, `Collatz.fill_entry`, `Collatz.fill_keeps`, `Collatz.fill_first`, `Collatz.turn`, `Collatz.stops_early`, `Collatz.record_loop`, `Collatz.highest`, `Collatz.fill_same`, `Collatz.overflow_wide`, `Collatz.overflow_walk`, `Collatz.overflow`, `Collatz.overflow_on_walk`, `Collatz.rust_run`, `Collatz.rust_finishes`, `Collatz.rust_met`, `Collatz.count_on`, `Collatz.count_one_way`, `Collatz.lengths`, `Collatz.climbs`, `Collatz.overflow_met`, `Collatz.counts_end`, `Collatz.home_to_1000`, `Collatz.loop_to_250`, `Collatz.loop_to_500`, `Collatz.loop_to_750` and `Collatz.loop_to_1000` with the statements they have in `docs/superpowers/specs/2027-01-01-collatz/skeleton.lean.txt`.
-- **R7.** `[PR1]` `collatz/README.md` follows the project README standard, links the `math` repo's `collatz` project, says that the Collatz conjecture is open and neither proved nor assumed, says that `Collatz.table`, `Collatz.finishes` and `Collatz.records` hold for any step rule and not only for that of Collatz, says that the condition that no walk reaches 2^128 (published and computed for starts up to 10^12, with a link to Roosendaal's table, but not proved), the 32 bits of an entry, the first largest length of the Python program (minus infinity there, -1 in the theorems), the record holders above 1,000, the running time and the program code are not covered, says that Mathlib has none of the five, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R7.** `[PR1]` `collatz/README.md` follows the project README standard, links the `math` repo's `collatz` project, says that the Collatz conjecture is open and neither proved nor assumed, says that `Collatz.table`, `Collatz.finishes` and `Collatz.records` hold for any step rule and not only for that of Collatz, says that the condition that no walk reaches 2^128 (published and computed for starts up to 10^12, with a link to Roosendaal's table, but not proved), the 32 bits of an entry, the first largest length of the Python program (minus infinity there, -1 in the theorems), the record holders above 1,000, the running time and the program code are not covered, says with the headlines which of them is about a finished run and that `Collatz.records_to_1000` is about the Python program, says that Mathlib has none of the five, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R8.** `[PR1]` `collatz/CLAUDE.md` says that a proof body gets into the project only through `worker_client.py prove collatz <theorem> --engine opus --apply`.
 - **R9.** `[PR1]` The root README's `## Proofs` table lists `collatz`, `.github/workflows/collatz.yml` is the output of `scripts/render_project_files.py --write`, and the number of projects that `tests/test_check_project_readmes.py` expects for this repo is one higher than before PR1.
 - **R10.** `[PR1]` `docs/superpowers/specs/2027-01-01-collatz/` holds for every `prove` run on `collatz` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements.
@@ -276,3 +277,20 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `5436c6f10e79ea77f6686c8bab87a812a1b941a3`)
+
+Report: [round1.md](2027-01-01-collatz-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | `Collatz.table_too_short`, the reviewer's counterexample, is in the skeleton; section 5 and R5 name it | unjudged | |
+| F1.2 | Fixed | section 2 names the one place where a subtraction is cut off | unjudged | |
+| F1.3 | Fixed | R7 asks for both sentences | unjudged | |
+| F1.4 | Fixed | section 4 and Verification say what the README will say, and leave its check to PR1 | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

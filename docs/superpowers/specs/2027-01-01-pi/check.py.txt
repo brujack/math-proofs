@@ -1,0 +1,450 @@
+"""Check that the statements in skeleton.lean.txt agree with the real programs for pi.
+
+Usage: python3 check.py.txt MATH_CHECKOUT
+
+Standard library only. The Python program is read with `git show` at the commit below and its own
+functions are run; gmpy2 and mpmath are replaced by small stand-ins on Python's whole numbers. The
+results of the real Rust code are in rust-output.txt beside this file (see rust-run.sh.txt). Every kind of
+case is counted, and a wrong count fails.
+"""
+
+import math
+import random
+import subprocess
+import sys
+import types
+from collections import Counter
+from fractions import Fraction
+from pathlib import Path
+
+COMMIT = "e51070c383fe2ecb8a7c4ac1659b5c2af61504c6"
+MATH = sys.argv[1]
+HERE = Path(__file__).resolve().parent
+A, B, K, R = 13591409, 545140134, 10939058860032000, 151931373056000
+count = Counter()
+sys.set_int_max_str_digits(0)
+
+
+class Z(int):
+    """A whole number that answers .digits(10), as gmpy2.mpz does."""
+
+    def digits(self, base):
+        assert base == 10
+        return str(int(self))
+
+
+for _n in "add sub mul floordiv rshift lshift neg pow radd rmul".split():
+    def _make(f):
+        return lambda self, *a: Z(f(int(self), *map(int, a)))
+    setattr(Z, f"__{_n}__", _make(getattr(int, f"__{_n}__")))
+
+
+def load():
+    src = subprocess.run(
+        ["git", "-C", MATH, "show", f"{COMMIT}:pi/pi.py"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    gm = types.ModuleType("gmpy2")
+    gm.mpz, gm.isqrt = Z, lambda x: Z(math.isqrt(int(x)))
+    gm.mpfr = gm.mpq = type("mpfr", (), {})
+    mp, lib = types.ModuleType("mpmath"), types.ModuleType("mpmath.libmp")
+    mp.libmp = lib
+    sf = types.ModuleType("save_file")
+    sf.CannotWrite, sf.whole_file = type("CannotWrite", (Exception,), {}), None
+    sys.modules.update({"gmpy2": gm, "mpmath": mp, "mpmath.libmp": lib, "save_file": sf})
+    mod = types.ModuleType("pi_program")
+    sys.modules["pi_program"] = mod
+    exec(compile(src, "pi.py", "exec"), mod.__dict__)
+    assert mod._gmpy2 is gm
+    return mod
+
+
+P = load()
+
+
+def term(k):
+    """chudnovskyTerm k, as Mathlib defines it."""
+    f = math.factorial
+    return Fraction((-1) ** k * f(6 * k) * (B * k + A), f(3 * k) * f(k) ** 3 * 640320 ** (3 * k))
+
+
+TERMS = [term(k) for k in range(90)]
+
+
+def number(q, t, w, e, d):
+    """The number in the headline theorems. Lean's / on whole numbers rounds down here, as // does."""
+    return 426880 * math.isqrt(10005 * 2 ** (2 * w)) * (q // 2**e) // (t // 2**e) * 10**d // 2**w
+
+
+def machin(m, n, k):
+    """PiDigits.machin: pi in units of 1/m, and the bound on the error."""
+    def s(x, c, n):
+        return sum(m // ((4 * j + c) * x ** (4 * j + c)) for j in range(n))
+    return (16 * (s(5, 1, n) - s(5, 3, n)) - 4 * (s(239, 1, k) - s(239, 3, k)),
+            16 * (n + Fraction(m, 5 ** (4 * n))) + 4 * (k + Fraction(m, 239 ** (4 * k))))
+
+
+UNIT = 10**1070
+PI, ERR = machin(UNIT, 390, 115)
+assert ERR <= 7000 and str(PI).startswith("31415926535897932384626433832795028841971693993751")
+
+
+def true_cut(d):
+    lo, hi = (PI - 7000) * 10**d // UNIT, (PI + 7000) * 10**d // UNIT
+    assert lo == hi
+    return lo
+
+
+# --- split: the triple, its parts, and the sum -------------------------------------------------------
+
+
+def leaf_ok(a, p, q, t):
+    if a == 0:
+        return (p, q, t) == (1, 1, A)
+    return (p == (6 * a - 5) * (2 * a - 1) * (6 * a - 1) and q == a**3 * K
+            and t == (-1) ** a * (p * (A + B * a)))
+
+
+def merged(left, right):
+    (p1, q1, t1), (p2, q2, t2) = left, right
+    return p1 * p2, q1 * q2, q2 * t1 + p1 * t2
+
+
+for a in range(300):
+    assert leaf_ok(a, *P._chudnovsky_bs(a, a + 1)), a
+    count["leaves"] += 1
+for a in range(12):
+    for b in range(a + 2, 26):
+        whole = P._chudnovsky_bs(a, b)
+        for m in range(a + 1, b):
+            assert whole == merged(P._chudnovsky_bs(a, m), P._chudnovsky_bs(m, b))
+            count["cuts"] += 1
+for n in range(1, 90):
+    _, q, t = P._chudnovsky_bs(0, n)
+    assert q > 0 and Fraction(int(t), int(q)) == sum(TERMS[:n])
+    count["split"] += 1
+    for size in (1, 7, 30):
+        chunks = [P._chudnovsky_bs(s, min(s + size, n)) for s in range(0, n, size)]
+        assert P._tree_combine(chunks) == P._chudnovsky_bs(0, n)
+        count["chunks as Python merges them"] += 1
+
+# --- the series ---------------------------------------------------------------------------------------
+
+for k in range(88):
+    assert 10**15 * abs(TERMS[k + 1]) < 19 * abs(TERMS[k])
+    assert abs(TERMS[k]) * R**k <= A + B * k and (k == 0) == (abs(TERMS[k]) * R**k == A + B * k)
+    count["terms"] += 1
+S = sum(TERMS)
+for n in range(80):
+    left = (-1) ** n * (S - sum(TERMS[:n]))
+    assert 0 < left < abs(TERMS[n])
+    count["tail"] += 1
+for d in range(1050):
+    assert abs(TERMS[d // 14 + 10]) < Fraction(1, 10 ** (d + 117))
+    count["enough"] += 1
+
+# --- bits: w from the programs' own 64-bit product ------------------------------------------------------
+
+M51 = 7480317065143154
+assert Fraction(3.3219280948873626) == Fraction(M51, 2**51)
+random.seed(1)
+SIZES = [*range(0, 3001), 4294967295, 10**9, 128 * 10**6]
+SIZES += [random.randrange(2**32) for _ in range(200000)]
+below = 0
+for d in SIZES:
+    w = P._precision_bits(d)
+    assert w >= d * M51 // 2**51 + 99
+    below += w == d * M51 // 2**51 + 99
+    assert d * 325147 <= 97879 * (w - 97)
+    if d <= 3000:
+        assert 2**97 * 10**d <= 2**w
+    count["bits"] += 1
+assert 10**97879 <= 2**325147
+
+# --- the number that the programs write -----------------------------------------------------------------
+
+
+def parts(d, n=None):
+    _, q, t = P._chudnovsky_bs(0, d // 14 + 10 if n is None else n)
+    return int(q), int(t)
+
+
+ROOT = Fraction(math.isqrt(10005 * 10**2400), 10**1200)
+X = 426880 * ROOT / S  # one over chudnovskySum, to about 1200 places
+assert abs(X - Fraction(PI, UNIT)) < Fraction(1, 10**1060)
+count["formula to 1060 places"] += 1
+
+for d in range(1, 1001):
+    w = P._precision_bits(d)
+    q, t = parts(d)
+    want = true_cut(d)
+    assert P._excess_bits(q, w) == max(0, q.bit_length() - w)
+    for name, e in (("Python", max(0, q.bit_length() - w)), ("Rust", max(0, q.bit_length() - w - 64))):
+        assert e <= max(0, q.bit_length() - w)
+        got = number(q, t, w, e, d)
+        assert got == want, (d, name)
+        count[f"{name}: number is pi cut off"] += 1
+        count[f"{name}: bits dropped" if e else f"{name}: no bits dropped"] += 1
+        if d % 25 == 0:
+            g = w if name == "Python" else w + 64
+            fixed = 426880 * math.isqrt(10005 * 4**w) * (q >> e) // (t >> e)
+            off = abs(fixed - 426880 * ROOT * Fraction(q, t) * 2**w)
+            assert off < Fraction(107, 100) + Fraction(629, 100) * Fraction(2**w, 2**g)
+            assert abs(Fraction(fixed, 2**w) - X) < Fraction(1, 10 ** (d + 28))
+            count["error of the fixed point"] += 1
+    text = P._gmpy2_str_from_QT(q, t, d)
+    whole, decimals = text.split(".")
+    assert len(decimals) == d and int(whole + decimals) == want
+    count["Python's own text"] += 1
+
+for d in range(0, 1001):
+    rest = Fraction(PI * 10**d % UNIT, UNIT)
+    assert Fraction(3, 10**28) < rest < 1 - Fraction(3, 10**28)
+    count["room"] += 1
+
+# --- Rust -------------------------------------------------------------------------------------------------
+
+
+def rust_number(d):
+    """What Rust's text says for a size above 1000, where machin is not used."""
+    q, t = parts(d)
+    w = P._precision_bits(d)
+    return number(q, t, w, max(0, q.bit_length() - w - 64), d)
+
+
+for line in (HERE / "rust-output.txt").read_text().splitlines():
+    kind, *rest = line.split()
+    if kind == "leaf":
+        a, p, q, t = map(int, rest)
+        assert leaf_ok(a, p, q, t)
+        count["Rust leaves"] += 1
+    elif kind == "bs":
+        a, b, p, q, t = map(int, rest)
+        assert (p, q, t) == P._chudnovsky_bs(a, b)
+        count["Rust triples"] += 1
+    else:
+        d = int(rest[0])
+        want = str(true_cut(d) if d <= 1000 else rust_number(d))
+        want = f"{want[:1]}.{want[1:]}"
+        if kind == "pi":
+            assert int(rest[1]) == len(want) == d + 2 and rest[2] == want[-24:], d
+            count["Rust sizes"] += 1
+        else:
+            assert rest[1] == want, d
+            count["Rust full texts"] += 1
+
+# --- the other side theorems -----------------------------------------------------------------------------------
+
+rnd = random.Random(2)
+for _ in range(400):  # merge, for any rows; split_exists, for any rule of cutting
+    n = rnd.randrange(1, 9)
+    rows = [[rnd.randrange(-9, 10) for _ in range(n)] for _ in range(3)]
+
+    def run(a, b):
+        if b == a + 1:
+            return rows[0][a], rows[1][a], rows[2][a]
+        m = rnd.randrange(a + 1, b)
+        return merged(run(a, m), run(m, b))
+    want_t = sum(math.prod(rows[0][:k]) * rows[2][k] * math.prod(rows[1][k + 1:]) for k in range(n))
+    assert run(0, n) == (math.prod(rows[0]), math.prod(rows[1]), want_t)
+    count["merge"] += 1
+
+
+def coef(k):
+    return abs(TERMS[k]) / (A + B * k)
+
+
+for k in range(80):
+    assert coef(k + 1) == coef(k) * Fraction((6 * k + 1) * (2 * k + 1) * (6 * k + 5), (k + 1) ** 3 * K)
+    top = math.prod((6 * j + 1) * (2 * j + 1) * (6 * j + 5) for j in range(k))
+    assert coef(k) == Fraction(top, math.prod((j + 1) ** 3 * K for j in range(k)))
+    assert TERMS[k] == (-1) ** k * abs(TERMS[k])
+    assert abs(S - sum(TERMS[:k])) <= 2 * abs(TERMS[k])
+    count["step, coefficient, term_sign, rest"] += 1
+assert 13591408 + Fraction(1, 2) < S < 13591409 and Fraction(314, 100) < X < Fraction(315, 100)
+# constant: 12 / 640320^(3/2) times 426880 * sqrt(10005) is 1, squared
+assert Fraction(144, 640320**3) * 426880**2 * 10005 == 1
+assert sum(TERMS[:2]) == Fraction(K * A - 5 * (A + B), K)
+zero = (0, 0, 0)
+assert merged(zero, zero) == zero  # split_needs_cut
+count["single facts"] += 5
+for _ in range(20000):
+    n, d = rnd.randrange(-500, 500), rnd.randrange(1, 60)
+    assert Fraction(n, d) - 1 < n // d <= Fraction(n, d)
+    w, dd = rnd.randrange(0, 9), rnd.randrange(0, 4)
+    assert n * 10**dd // 2**w == math.floor(Fraction(n, 2**w) * 10**dd)
+    y, z = Fraction(rnd.randrange(900), 97), Fraction(rnd.randrange(900), 89)
+    delta = Fraction(rnd.randrange(1, 60), 100)
+    if abs(y - z) < 1:
+        assert abs(math.floor(y) - math.floor(z)) <= 1
+        count["cut_one"] += 1
+    if abs(y - z) < delta <= z % 1 <= 1 - delta:
+        assert math.floor(y) == math.floor(z)
+        count["cut_same"] += 1
+    count["div_units, to_decimal"] += 1
+for w in range(300):
+    s = math.isqrt(10005 * 4**w)
+    assert s**2 <= 10005 * 4**w < (s + 1) ** 2
+    count["sqrt_units"] += 1
+for _ in range(3000):  # q and t of any size, not only those of the programs
+    q = rnd.randrange(1, 2 ** rnd.randrange(1, 120))
+    t = q * 13591408 + rnd.randrange(0, 2 ** rnd.randrange(1, 140))
+    g, w = rnd.randrange(1, 50), rnd.randrange(0, 50)
+    e = rnd.randrange(0, max(0, q.bit_length() - g) + 1)
+    low_q, low_t = q >> e, t >> e
+    ratio = Fraction(low_q, low_t) if low_t else Fraction(0)
+    assert abs(ratio - Fraction(q, t)) <= Fraction(2, 13591408 * 2**g)
+    fixed = 426880 * math.isqrt(10005 * 4**w) * low_q // low_t if low_t else 0
+    off = abs(fixed - 426880 * ROOT * Fraction(q, t) * 2**w)
+    assert off < Fraction(107, 100) + Fraction(629 * 2**w, 100 * 2**g)
+    count["drop_bits and fixed_point with bits dropped" if e else "drop_bits and fixed_point, e = 0"] += 1
+for d in range(0, 1001, 20):
+    part = sum(TERMS[: d // 14 + 10])
+    assert part > 13591408 and abs(426880 * ROOT / part - X) < Fraction(1, 10 ** (d + 117)) + Fraction(1, 10**1190)
+    count["cut_off"] += 1
+for x in (2, 3, 5, 239):
+    exact = sum(Fraction((-1) ** k, (2 * k + 1) * x ** (2 * k + 1)) for k in range(120))
+    for n in range(12):
+        pairs = sum(Fraction(1, (4 * j + 1) * x ** (4 * j + 1)) - Fraction(1, (4 * j + 3) * x ** (4 * j + 3))
+                    for j in range(n))
+        assert abs(exact - pairs) + Fraction(1, x**240) <= Fraction(1, x ** (4 * n))
+        count["arctan_pairs"] += 1
+for _ in range(500):
+    n, m = rnd.randrange(0, 9), rnd.randrange(0, 500)
+    tops, bottoms = [rnd.randrange(50) for _ in range(n)], [rnd.randrange(1, 50) for _ in range(n)]
+    down = sum(a * m // b for a, b in zip(tops, bottoms))
+    full = sum(Fraction(a * m, b) for a, b in zip(tops, bottoms))
+    assert down <= full <= down + n
+    count["round_down"] += 1
+for unit in (1, 7, 10**6, 10**40):
+    for n in range(0, 30, 3):
+        for m in range(0, 9, 2):
+            value, err = machin(unit, n, m)
+            assert abs(Fraction(PI * unit, UNIT) - value) <= err + Fraction(7000 * unit, UNIT)
+            count["machin"] += 1
+
+
+def sum_units(z, n):
+    return sum((-1) ** k * (abs(TERMS[k].numerator) * z // TERMS[k].denominator) for k in range(2 * n))
+
+
+for z in (1, 10**9, 10**300):
+    for n in range(1, 43):
+        assert abs(S * z - sum_units(z, n)) <= n + 2 * abs(TERMS[2 * n]) * z
+        count["sum_units"] += 1
+BIG = 10**1100
+G = sum_units(BIG, 43)
+assert abs(S * BIG - G) <= 44 and 2 * abs(TERMS[86]) * BIG <= 1  # last_term
+N2 = 426880**2 * 10005 * (UNIT * BIG) ** 2
+assert ((PI - 10**9) * (G + 44)) ** 2 < N2 < ((PI + 10**9) * (G - 44)) ** 2
+count["pi_units, series_units, check_units"] += 1
+for d in range(1001):
+    low = PI % 10 ** (1070 - d)
+    assert 7000 + 2 * 10 ** (1042 - d) <= low
+    assert low + 7000 + 2 * 10 ** (1042 - d) <= 10 ** (1070 - d)
+    count["check_units, decimals"] += 1
+
+# --- small checks in the skeleton ---------------------------------------------------------------------------
+
+assert number(1, A, 160, 0, 15) + 59 == true_cut(15) == math.floor(X * 10**15) == 3141592653589793
+q, t = parts(2)
+assert number(q, t, 0, 0, 2) == 300 and true_cut(2) == 314
+assert q >> q.bit_length() == 0 and number(q, t, 97, q.bit_length(), 0) == 0 and true_cut(0) == 3
+assert true_cut(50) == 314159265358979323846264338327950288419716939937510
+count["small checks"] += 4
+
+# --- wrong programs must be caught ------------------------------------------------------------------------------
+
+
+def wrong_split(leaf0=A, sign=-1, a1=5, swap=False, first=0):
+    def bs(a, b):
+        if b - a == 1:
+            if a == 0:
+                return 1, 1, leaf0
+            p = (6 * a - a1) * (2 * a - 1) * (6 * a - 1)
+            return p, a**3 * K, sign**a * p * (A + B * a)
+        m = (a + b) // 2
+        (p1, q1, t1), (p2, q2, t2) = bs(a, m), bs(m, b)
+        return p1 * p2, q1 * q2, (q1 * t2 + p2 * t1 if swap else q2 * t1 + p1 * t2)
+    return bs(first, 12)
+
+
+assert wrong_split() == P._chudnovsky_bs(0, 12)
+for kw in ({"leaf0": A + 1}, {"sign": 1}, {"a1": 4}, {"swap": True}, {"first": 1}):
+    _, q, t = wrong_split(**kw)
+    assert Fraction(t, q) != sum(TERMS[:12]), kw
+    count["wrong splittings caught"] += 1
+
+
+def caught(label, f):
+    bad = [d for d in range(1, 1001) if f(d) != true_cut(d)]
+    assert bad, label
+    count[f"caught: {label}, {len(bad)} sizes"] += len(bad)
+
+
+def variant(d, n=None, w=None, more=0, shift=0):
+    q, t = parts(d, n)
+    w = P._precision_bits(d) if w is None else w
+    return number(q, t, w, max(0, q.bit_length() - w + more), d) + shift
+
+
+caught("D / 14 terms", lambda d: variant(d, n=max(1, d // 14)))
+caught("3 bits for a decimal and no spare", lambda d: variant(d, w=3 * d))
+caught("no spare bits", lambda d: variant(d, w=int(d * 3.3219280948873626)))
+caught("110 bits of q too many dropped", lambda d: variant(d, more=110))
+caught("one too much in the last place", lambda d: variant(d, shift=1))
+caught("rounded four places on", lambda d: (variant(d + 4) + 5) // 10 // 10**3)
+
+# --- every count -------------------------------------------------------------------------------------------------
+
+EXPECTED = {
+    "leaves": 300,
+    "cuts": 2236,
+    "split": 89,
+    "chunks as Python merges them": 267,
+    "terms": 88,
+    "tail": 80,
+    "enough": 1050,
+    "bits": 203004,
+    "formula to 1060 places": 1,
+    "Python: number is pi cut off": 1000,
+    "Python: bits dropped": 1000,
+    "Rust: number is pi cut off": 1000,
+    "Rust: bits dropped": 1000,
+    "Python's own text": 1000,
+    "error of the fixed point": 80,
+    "room": 1001,
+    "Rust leaves": 41,
+    "Rust triples": 7,
+    "Rust sizes": 1003,
+    "Rust full texts": 6,
+    "merge": 400,
+    "step, coefficient, term_sign, rest": 80,
+    "single facts": 5,
+    "div_units, to_decimal": 20000,
+    "cut_one": 3856,
+    "cut_same": 267,
+    "sqrt_units": 300,
+    "drop_bits and fixed_point with bits dropped": 2258,
+    "drop_bits and fixed_point, e = 0": 742,
+    "cut_off": 51,
+    "arctan_pairs": 48,
+    "round_down": 500,
+    "machin": 200,
+    "sum_units": 126,
+    "pi_units, series_units, check_units": 1,
+    "check_units, decimals": 1001,
+    "small checks": 4,
+    "wrong splittings caught": 5,
+    "caught: D / 14 terms, 549 sizes": 549,
+    "caught: 3 bits for a decimal and no spare, 1000 sizes": 1000,
+    "caught: no spare bits, 980 sizes": 980,
+    "caught: 110 bits of q too many dropped, 1000 sizes": 1000,
+    "caught: one too much in the last place, 1000 sizes": 1000,
+    "caught: rounded four places on, 4 sizes": 4,
+}
+assert dict(count) == EXPECTED, {k: (count[k], EXPECTED.get(k)) for k in count if count[k] != EXPECTED.get(k)}
+for key, n in count.items():
+    print(f"{n:8} {key}")
+print(f"sizes where the 64-bit product is one below the exact one: {below} of {len(SIZES)}")
+print(f"{sum(count.values())} checks, all agree")

@@ -1,0 +1,221 @@
+"""Check the Lean statements of the project triangle against the real triangle.py. Standard library only.
+
+Use: python3 check.py.txt <math checkout>. It reads triangle.py with `git show` at the commit below.
+"""
+import math, random, subprocess, sys, types
+COMMIT = "3f301890"
+MATH = sys.argv[1]
+if not __debug__: sys.exit("run without -O: every comparison is an assert")
+src = subprocess.run(["git", "-C", MATH, "show", COMMIT + ":triangle/triangle.py"],
+                     capture_output=True, text=True, check=True).stdout
+P = types.ModuleType("triangle_under_test")
+sys.modules[P.__name__] = P
+exec(compile(src, "triangle.py", "exec"), P.__dict__)
+random.seed(20270101)
+pi, N = math.pi, {}
+def count(k, n=1): N[k] = N.get(k, 0) + n
+def near(a, b, t=1e-6): return abs(a - b) <= t * max(1.0, abs(a), abs(b))
+def allnear(a, b, t=1e-6): return len(a) == len(b) and all(near(x, y, t) for x, y in zip(a, b))
+ORD = [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)]
+
+# T of the skeleton: three points, with sides, angles and area measured from them.
+def measure(p):
+    d = lambda a, b: math.dist(p[a], p[b])
+    def ang(a, b, c):
+        u = (p[a][0] - p[b][0], p[a][1] - p[b][1]); v = (p[c][0] - p[b][0], p[c][1] - p[b][1])
+        return math.atan2(abs(u[0] * v[1] - u[1] * v[0]), u[0] * v[0] + u[1] * v[1])
+    k = abs((p[1][0]-p[0][0])*(p[2][1]-p[0][1]) - (p[2][0]-p[0][0])*(p[1][1]-p[0][1])) / 2
+    return [d(1, 2), d(2, 0), d(0, 1)], [ang(1, 0, 2), ang(0, 1, 2), ang(0, 2, 1)], k
+def some_triangle():
+    while True:
+        s, al, k = measure([(random.uniform(-5, 5), random.uniform(-5, 5)) for _ in range(3)])
+        if min(al) > 0.05 and min(s) > 0.1: return s, al, k
+
+# The formulas, as the skeleton has them.
+def F(p, q, r):
+    return 2 * math.atan(math.sqrt(((max(p, q) - min(p, q)) + r) * (min(min(p, q), r) - (max(p, q) - max(min(p, q), r)))
+        / ((max(p, q) + (min(p, q) + r)) * ((max(p, q) - r) + min(p, q)))))
+def heron(a, b, c): return math.sqrt((a + (b + c)) * (c - (a - b)) * (c + (a - b)) * (a + (b - c))) / 4
+def sas(x, y, t):
+    h = math.sin(t / 2)
+    return (math.sqrt((x - y) ** 2 + (2 * math.sqrt(x * y) * h) ** 2),
+            math.atan2(x * math.sin(t), (y - x) + 2 * x * h * h), math.atan2(y * math.sin(t), (x - y) + 2 * y * h * h),
+            x * y * math.sin(t) / 2)
+def ssa(x, y, t, wrong=False):
+    h = y * math.sin(t); m = y * math.cos(t)
+    r = math.sqrt(max(x - h, 0)) * math.sqrt(x + h)
+    if pi / 2 <= t: return [] if x <= y else [((x - y) * (x + y) / (r - m), r)]
+    if y <= x: return [(m + r, r)]
+    if x - h < 0: return []
+    if x - h <= 0: return [(m, 0.0)]
+    return [(m + r, r)] if wrong else [(m + r, r), ((y - x) * (y + x) / (m + r), -r)]
+def table(x, y, t):
+    if pi / 2 <= t: return 0 if x <= y else 1
+    return 1 if y <= x else 0 if x < y * math.sin(t) else 1 if x == y * math.sin(t) else 2
+def solve(**v): return P.solve(v, radians=True).solutions
+def parts(t): return [t.a, t.b, t.c], [t.A, t.B, t.C], t.area
+S, A = "abc", "ABC"
+
+for _ in range(1500):
+    s, al, K = some_triangle()
+    flat = s + al + [K]
+    def same(t): q = parts(t); return allnear(q[0] + q[1] + [q[2]], flat)
+    # three_sides
+    t, = solve(a=s[0], b=s[1], c=s[2]); assert same(t); count("three sides")
+    for i, j, k in ORD:
+        assert near(al[k], F(s[i], s[j], s[k])) and near(F(s[i], s[j], s[k]), P._kahan_angle(s[i], s[j], s[k]), 1e-12)
+        assert near(K, heron(s[i], s[j], s[k])) and near(K, P._kahan_area(*s))
+        # two_sides
+        z, ai, aj, k2 = sas(s[i], s[j], al[k])
+        assert allnear([z, ai, aj, k2], [s[k], al[i], al[j], K])
+        t, = solve(**{S[i]: s[i], S[j]: s[j], A[k]: al[k]}); assert same(t); count("two sides and the angle between")
+        count("caught: whole angle for half", not near(z, math.hypot(s[i] - s[j], 2 * math.sqrt(s[i] * s[j]) * math.sin(al[k]))))
+        # two_angles: u = i, v = j, third = k, side any
+        for side in range(3):
+            tot = al[i] + al[j]
+            sn = [0.0] * 3; sn[i] = math.sin(al[i]); sn[j] = math.sin(al[j]); sn[k] = math.sin(min(tot, pi - tot))
+            o, th = [q for q in range(3) if q != side]
+            for l in (o, th): assert near(s[l], s[side] / sn[side] * sn[l]); count("two angles, a side calculated")
+            assert near(K, s[side] * s[o] * sn[th] / 2) and near(K, s[side] * s[th] * sn[o] / 2)
+            t, = solve(**{S[side]: s[side], A[i]: al[i], A[j]: al[j]}); assert same(t); count("two angles")
+            count("caught: area with the sine of the wrong angle", not near(K, s[side] * s[o] * sn[side] / 2))
+        # ambiguous
+        L = ssa(s[i], s[j], al[i])
+        if abs(al[i] - pi / 2) > 1e-3 and abs(s[i] - s[j] * math.sin(al[i])) > 1e-3 and abs(s[i] - s[j]) > 1e-3:
+            sols = solve(**{S[i]: s[i], S[j]: s[j], A[i]: al[i]})
+            assert len(sols) == len(L) == table(s[i], s[j], al[i]) and sum(map(same, sols)) == 1
+            count("ambiguous, %d found" % len(L))
+            for t, (z, w) in zip(sols, L):
+                q = parts(t); h = s[j] * math.sin(al[i])
+                assert allnear([z, math.atan2(h, w), math.atan2(z * math.sin(al[i]), h * math.sin(al[i]) - w * math.cos(al[i])),
+                                s[j] * z * math.sin(al[i]) / 2], [q[0][k], q[1][j], q[1][k], q[2]]); count("ambiguous, an entry compared")
+            assert all(p[0] > q[0] for p, q in zip(L, L[1:]))
+            count("caught: angle opposite y from the other root", not near(al[j], math.atan2(s[j] * math.sin(al[i]), -(s[k] - s[j] * math.cos(al[i])))))
+            if len(L) == 2:
+                count("caught: second root left out", len(ssa(s[i], s[j], al[i], True)) != len(sols))
+    count("caught: mu with the two sides changed", not near(al[0], 2 * math.atan(math.sqrt(abs(
+        ((max(s[1], s[2]) - min(s[1], s[2])) + s[0]) * (max(s[1], s[2]) - (min(s[1], s[2]) - s[0])) /
+        ((s[1] + s[2] + s[0]) * (s[1] + s[2] - s[0])))))))
+
+# refusals, free choice of the three parts
+for _ in range(20000):
+    x, y, z = (random.randint(1, 12) for _ in range(3))
+    try: n = len(solve(a=x, b=y, c=z))
+    except P.NoTriangle: n = 0
+    assert n == (0 if x + y <= z or y + z <= x or z + x <= y else 1); count("sides refused" if n == 0 else "sides accepted")
+    t = random.choice([pi / 2, random.uniform(0.01, 3.13)])
+    try: n = len(solve(a=x, b=y, A=t))
+    except P.NoTriangle: n = 0
+    if t == pi / 2 or abs(x - y * math.sin(t)) > 1e-9:
+        assert n == len(ssa(x, y, t)) == table(x, y, t); count("table, %s, %d" % ("wide" if t >= pi / 2 else "sharp", n))
+# the height: 30 degrees and x = y / 2, which doubles miss by rounding and the tolerance repairs
+for y in range(1, 400):
+    t, = P.solve({"a": y / 2, "b": y, "A": 30.0}).solutions
+    assert near(t.c, y * math.cos(pi / 6)) and near(t.B, pi / 2, 1e-12); count("height met")
+    count("height missed without the tolerance", len(ssa(y / 2, y, math.radians(30))) != 1)
+
+# near_tangent: the side x is moved by at most the tolerance m, and the answer is the triangle with the height as its side
+for _ in range(2000):
+    y, t = random.uniform(0.5, 1), random.uniform(0.05, 1.5); h = y * math.sin(t); m = 4 * sys.float_info.epsilon * h
+    x = h + random.uniform(-0.9, 0.9) * m
+    got = P._ssa_third_sides(t, x, y)
+    assert got == [(y * math.cos(t), 0.0)]; count("inside the tolerance")
+    q = measure([(0, 0), (got[0][0], 0), (y * math.cos(t), y * math.sin(t))])
+    assert allnear([q[0][0], q[0][1], q[1][0], q[1][1]], [h, y, t, pi / 2], 1e-9) and abs(x - h) <= m
+# closed_angles
+for _ in range(2000):
+    _, al, _ = some_triangle(); assert allnear(P._close_angles(al[0], al[1], al[2]), al[1:], 1e-9); count("closed angles")
+# scale
+for _ in range(500):
+    s, al, K = some_triangle(); e = random.randint(-30, 30)
+    t, = solve(a=math.ldexp(s[0], e), b=math.ldexp(s[1], e), c=math.ldexp(s[2], e)); u, = solve(a=s[0], b=s[1], c=s[2])
+    assert (t.A, t.B, t.C) == (u.A, u.B, u.C) and t.area == math.ldexp(u.area, 2 * e); count("scale")
+
+# line: the recursion q of the skeleton
+def q_run(x0, y0, x1, y1, n, wrong=0):
+    dx, dy = abs(x1 - x0), -abs(y1 - y0); q = (x0, y0, dx + dy + wrong); out = [q]
+    for _ in range(n):
+        x, y, e = q; c, d = dy <= 2 * e, 2 * e <= dx
+        q = (x + (-1 if x1 - x0 < 0 else 1) if c else x, y + (-1 if y1 - y0 < 0 else 1) if d else y,
+             e + (dy if c else 0) + (dx if d else 0)); out.append(q)
+    return out
+def line_ok(dots, x0, y0, x1, y1):
+    M = max(abs(x1 - x0), abs(y1 - y0))
+    return len(dots) == M + 1 and dots[-1] == (x1, y1) and (x1, y1) not in dots[:-1] and all(
+        max(abs(x - x0), abs(y - y0)) == n and min(x0, x1) <= x <= max(x0, x1) and min(y0, y1) <= y <= max(y0, y1)
+        and 2 * abs((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) <= M for n, (x, y) in enumerate(dots))
+for x1 in range(-14, 15):
+    for y1 in range(-14, 15):
+        e = (3, -2, 3 + x1, -2 + y1); M = max(abs(x1), abs(y1)); dots = P._bresenham(*e)
+        assert line_ok(dots, *e) and dots == [q[:2] for q in q_run(*e, M)]; count("lines")
+        assert all(q[:2] != e[2:] for q in q_run(*e, M + 20)[M + 1:])
+        count("caught: error starts too high", not line_ok([q[:2] for q in q_run(*e, M, M)], *e))
+        count("caught: last dot left out", not line_ok(dots[:-1], *e))
+
+# fits
+for _ in range(3000):
+    s, al, K = some_triangle(); t, = solve(a=s[0], b=s[1], c=s[2]); w, h = random.randint(6, 70), random.randint(3, 25)
+    count("perimeter"); assert near(t.perimeter, sum(s))
+    for X, Y in P._project(t, w, h): assert 2 <= X <= 2 * w - 3 and 4 <= Y <= 4 * h - 5; count("corners")
+    rows = P.render(t, w, h); assert len(rows) == h and all(len(r) == w for r in rows)
+    seen = sum(any(c in r for r in rows) for c in "ABC")
+    if seen < 3: count("drawing with a label written over"); assert w < 20 or h < 10
+    bx = [(0, 0), (t.c, 0), (t.b * math.cos(t.A), t.b * math.sin(t.A))]
+    assert allnear(sorted(measure(bx)[0]), sorted(s)); count("frame")
+
+# README examples
+t, = P.solve({"a": 3, "b": 4, "c": 5}).solutions
+assert allnear([t.A, t.B, t.C, t.area], [2 * math.atan(1 / 3), 2 * math.atan(1 / 2), pi / 2, 6], 1e-12); count("README examples")
+t, = P.solve({"A": 90, "B": 60, "c": 40}).solutions; assert near(t.b, 40 * math.sqrt(3), 1e-12); count("README examples")
+t1, t2 = P.solve({"a": 6, "b": 8, "A": 30}).solutions
+assert near(t1.c, 4 * math.sqrt(3) + 2 * math.sqrt(5), 1e-12) and near(t2.c, 4 * math.sqrt(3) - 2 * math.sqrt(5), 1e-12)
+assert near(t1.area, 2 * t1.c) and near(t2.area, 2 * t2.c); count("README examples", 2)
+for v in ({"a": 1, "b": 1, "c": 3}, {"a": 1, "b": 3, "A": 80}, {"a": 1, "b": 2, "A": 90}):
+    try: P.solve(v); raise AssertionError(v)
+    except P.NoTriangle: count("README refusals")
+# The reference page says that extra values are never rejected. They can be.
+for v in ({"a": 3, "b": 4, "c": 5, "A": 200}, {"a": 3, "b": 4, "c": 5, "A": 100, "B": 90}, {"a": 3, "b": 4, "c": 5, "A": -1}):
+    try: P.solve(v); raise AssertionError(v)
+    except P.TriangleInputError: count("extra value rejected")
+
+EXPECTED = {
+    "README examples": 4,
+    "README refusals": 3,
+    "ambiguous, 1 found": 4498,
+    "ambiguous, 2 found": 4391,
+    "ambiguous, an entry compared": 13280,
+    "caught: angle opposite y from the other root": 8889,
+    "caught: area with the sine of the wrong angle": 27000,
+    "caught: error starts too high": 812,
+    "caught: last dot left out": 841,
+    "caught: mu with the two sides changed": 1500,
+    "caught: second root left out": 4391,
+    "caught: whole angle for half": 9000,
+    "closed angles": 2000,
+    "corners": 9000,
+    "drawing with a label written over": 56,
+    "extra value rejected": 3,
+    "frame": 3000,
+    "height met": 399,
+    "height missed without the tolerance": 399,
+    "inside the tolerance": 2000,
+    "lines": 841,
+    "perimeter": 3000,
+    "scale": 500,
+    "sides accepted": 10100,
+    "sides refused": 9900,
+    "table, sharp, 0": 1477,
+    "table, sharp, 1": 2757,
+    "table, sharp, 2": 783,
+    "table, wide, 0": 8100,
+    "table, wide, 1": 6883,
+    "three sides": 1500,
+    "two angles": 27000,
+    "two angles, a side calculated": 54000,
+    "two sides and the angle between": 9000,
+}
+bad = [k for k in sorted(set(N) | set(EXPECTED)) if N.get(k, 0) != EXPECTED.get(k, 0)]
+for k in sorted(N): print(f"{k}: {N[k]}")
+for k in bad: print(f"WRONG COUNT {k}: {N.get(k, 0)}, expected {EXPECTED.get(k, 0)}")
+print("failures:", len(bad))
+sys.exit(1 if bad else 0)

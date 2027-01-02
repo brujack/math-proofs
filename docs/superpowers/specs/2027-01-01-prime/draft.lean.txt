@@ -1,0 +1,1413 @@
+module
+
+public import Mathlib.Analysis.Real.Sqrt
+public import Mathlib.NumberTheory.PrimeCounting
+import Mathlib.Data.List.Sort
+import Mathlib.Data.Nat.Totient
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+
+/-!
+# Listing the primes
+
+The Rust program `prime` writes down every prime up to a limit. `PrimeList.small_sieve`, `PrimeList.page` and
+`PrimeList.program` follow its two phases: a small sieve, then pages of odd numbers, one bit each.
+`PrimeList.asking` follows the Python function `trial_division`, which the README times against a sieve.
+The other theorems are the steps to them, and small checks show that the runs exist and that the
+conditions are needed.
+-/
+
+public section
+
+/-- A number `m` above 1 that is not prime has a prime factor `p` with `p * p ≤ m`. This is Theorem 1 of
+the README: a composite number has a small prime factor. -/
+theorem PrimeList.small_factor (m : ℕ) (h1 : 1 < m) (hm : ¬ Nat.Prime m) :
+    ∃ p, Nat.Prime p ∧ p ∣ m ∧ p * p ≤ m := by
+  refine ⟨m.minFac, Nat.minFac_prime (by omega), m.minFac_dvd, ?_⟩
+  have := Nat.minFac_sq_le_self (by omega) hm
+  rwa [pow_two] at this
+
+/-- Theorem 1 needs `1 < m`: 1 is not prime and has no prime factor. -/
+theorem PrimeList.small_factor_one : ¬ Nat.Prime 1 ∧ ¬ ∃ p, Nat.Prime p ∧ p ∣ 1 := by
+  refine ⟨Nat.not_prime_one, ?_⟩
+  rintro ⟨p, hp, h⟩
+  exact hp.one_lt.ne' (Nat.dvd_one.mp h)
+
+/-- A number `m` above `s` and below `(s + 1) * (s + 1)` is prime exactly when no prime up to `s` divides
+it. So the primes up to `s` are enough, and none of them is ever crossed out itself. -/
+theorem PrimeList.left (s m : ℕ) (h1 : 1 < m) (hs : s < m) (hm : m < (s + 1) * (s + 1)) :
+    Nat.Prime m ↔ ∀ p ≤ s, Nat.Prime p → ¬ p ∣ m := by
+  constructor
+  · intro h p hp hpp hd
+    rcases (Nat.dvd_prime h).mp hd with h' | h'
+    · exact hpp.one_lt.ne' h'
+    · omega
+  · intro h
+    by_contra hc
+    obtain ⟨p, hp, hd, hle⟩ := PrimeList.small_factor m h1 hc
+    refine h p ?_ hp hd
+    by_contra hlt
+    have : s + 1 ≤ p := by omega
+    have := Nat.mul_le_mul this this
+    omega
+
+/-- Two lists of numbers that both rise strictly and have the same members are the same list. -/
+theorem PrimeList.same_list (a b : List ℕ) (ha : a.Pairwise (· < ·)) (hb : b.Pairwise (· < ·))
+    (h : ∀ m, m ∈ a ↔ m ∈ b) : a = b := by
+  exact ha.eq_of_mem_iff hb h
+
+/-- A loop that runs while a test holds always has a result when each turn makes some whole number `size`
+smaller. `F a` is the state after the loop that starts at `a`. -/
+theorem PrimeList.loop_exists (σ : Type) (test : σ → Bool) (turn : σ → σ) (size : σ → ℕ)
+    (h : ∀ a, test a = true → size (turn a) < size a) :
+    ∃ F : σ → σ, ∀ a, F a = if test a = true then F (turn a) else a := by
+  let g : σ → σ := fun a => if test a = true then turn a else a
+  have hfix : ∀ a, test a = false → ∀ k, g^[k] a = a := fun a ha k =>
+    Function.iterate_fixed (by simp [g, ha]) k
+  have hend : ∀ k a, size a ≤ k → test (g^[k] a) = false := by
+    intro k
+    induction k with
+    | zero =>
+      intro a ha
+      by_contra hc
+      have := h a (by simpa using hc)
+      omega
+    | succ k ih =>
+      intro a ha
+      cases ht : test a with
+      | false => rw [hfix a ht, ht]
+      | true =>
+        have := h a ht
+        rw [Function.iterate_succ_apply, show g a = turn a by simp [g, ht]]
+        exact ih _ (by omega)
+  refine ⟨fun a => g^[size a] a, fun a => ?_⟩
+  cases ht : test a with
+  | false => simp [hfix a ht]
+  | true =>
+    have hlt := h a ht
+    obtain ⟨d, hd⟩ : ∃ d, size a = (d + size (turn a)) + 1 := ⟨size a - size (turn a) - 1, by omega⟩
+    simp only [ite_true]
+    rw [hd, Function.iterate_succ_apply, show g a = turn a by simp [g, ht],
+      Function.iterate_add_apply, hfix _ (hend _ _ le_rfl)]
+
+private theorem aux_pairwise (s n : ℕ) : (List.range' s n).Pairwise (· < ·) := by
+  induction n generalizing s with
+  | zero => simp
+  | succ n ih =>
+    rw [List.range'_succ, List.pairwise_cons]
+    exact ⟨fun m hm => by simp only [List.mem_range'_1] at hm; omega, ih _⟩
+
+/-- Asking every number, in the way of the Python function `trial_division`, which the README times.
+`T n Q` is the answer of the inner loop for the number `n` and the primes `Q` that are left to try: yes
+when a prime is reached whose square is above `n` or when none is left, no when one divides. A number with
+the answer yes goes to the end of the list. For every `N` the list ends as the primes up to `N`, in rising
+order. -/
+theorem PrimeList.asking (N : ℕ) (T : ℕ → List ℕ → Bool) (hT₀ : ∀ n, T n [] = true)
+    (hT : ∀ n p Q, T n (p :: Q) = if n < p * p then true else if n % p = 0 then false else T n Q) :
+    (List.range' 2 (N - 1)).foldl (fun P n => if T n P = true then P ++ [n] else P) [] =
+      (List.range (N + 1)).filter fun m => Nat.Prime m := by
+  have key : ∀ n, 2 ≤ n → ∀ Q : List ℕ, Q.Pairwise (· < ·) → (∀ p ∈ Q, Nat.Prime p ∧ p < n) →
+      (T n Q = true ↔ ∀ p ∈ Q, p * p ≤ n → ¬ p ∣ n) := by
+    intro n hn Q
+    induction Q with
+    | nil => intro _ _; simp [hT₀]
+    | cons p Q ih =>
+      intro hs hQ
+      rw [List.pairwise_cons] at hs
+      have ih' := ih hs.2 fun q hq => hQ q (List.mem_cons_of_mem _ hq)
+      rw [hT]
+      by_cases h1 : n < p * p
+      · simp only [h1, ite_true, true_iff]
+        intro q hq hle
+        have : p ≤ q := by
+          rcases List.mem_cons.mp hq with rfl | hq
+          · exact le_rfl
+          · exact (hs.1 q hq).le
+        have := Nat.mul_le_mul this this
+        omega
+      · by_cases h2 : n % p = 0
+        · simp only [h1, h2, ite_true, ite_false, Bool.false_eq_true, false_iff]
+          intro h
+          exact h p List.mem_cons_self (by omega) (Nat.dvd_of_mod_eq_zero h2)
+        · simp only [h1, h2, ite_false, ih', List.forall_mem_cons]
+          exact ⟨fun h => ⟨fun _ hd => h2 (Nat.mod_eq_zero_of_dvd hd), h⟩, fun h => h.2⟩
+  have main : ∀ k, (List.range' 2 k).foldl (fun P n => if T n P = true then P ++ [n] else P) [] =
+      (List.range (k + 2)).filter fun m => Nat.Prime m := by
+    intro k
+    induction k with
+    | zero => simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one]
+    | succ k ih =>
+      rw [List.range'_concat, List.foldl_append, ih, show k + 1 + 2 = (k + 2) + 1 by omega,
+        List.range_succ (n := k + 2), List.filter_append]
+      have hk := key (k + 2) (by omega) ((List.range (k + 2)).filter fun m => Nat.Prime m)
+        (List.pairwise_lt_range.filter _) (by
+          intro p hp; simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hp
+          exact ⟨hp.2, hp.1⟩)
+      have hp : T (k + 2) ((List.range (k + 2)).filter fun m => Nat.Prime m) = true ↔
+          Nat.Prime (k + 2) := by
+        rw [hk]
+        constructor
+        · intro h
+          by_contra hc
+          obtain ⟨p, hp, hd, hle⟩ := PrimeList.small_factor (k + 2) (by omega) hc
+          have : p < k + 2 := by nlinarith [hp.two_le]
+          exact h p (by simp [hp, this]) hle hd
+        · intro h p hp _ hd
+          simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hp
+          rcases (Nat.dvd_prime h).mp hd with h' | h'
+          · exact hp.2.one_lt.ne' h'
+          · omega
+      simp only [one_mul, List.foldl_cons, List.foldl_nil, Nat.add_comm 2 k, hp]
+      by_cases hc : Nat.Prime (k + 2) <;> simp [hc]
+  rcases Nat.lt_or_ge N 2 with h | h
+  · interval_cases N <;> simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one]
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h
+    rw [show 2 + k - 1 = k + 1 by omega, show 2 + k + 1 = k + 1 + 2 by omega]
+    exact main _
+
+/-- There is such an inner loop: the conditions of `PrimeList.asking` can hold. -/
+theorem PrimeList.asking_exists : ∃ T : ℕ → List ℕ → Bool, (∀ n, T n [] = true) ∧
+    ∀ n p Q, T n (p :: Q) = if n < p * p then true else if n % p = 0 then false else T n Q := by
+  refine ⟨fun n Q => List.rec true
+    (fun p _ b => if n < p * p then true else if n % p = 0 then false else b) Q,
+    fun _ => rfl, fun _ _ _ => rfl⟩
+
+/-- The inner loop of the small sieve: from `j` on, in steps of `i`, every box up to `n` is crossed out.
+`M c i j` is the row of boxes after the loop that starts with the row `c` at `j`. A box is crossed out
+afterwards exactly when it was before or when it is one of `j`, `j + i`, `j + 2 * i` and so on, up to
+`n`. -/
+theorem PrimeList.inner (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (c : ℕ → Bool) (i j k : ℕ) (hi : 0 < i) :
+    M c i j k = true ↔ c k = true ∨ (k ≤ n ∧ j ≤ k ∧ i ∣ k - j) := by
+  induction h : n + 1 - j using Nat.strong_induction_on generalizing c j with
+  | _ m ih =>
+    rw [hM]
+    by_cases hj : j ≤ n
+    · rw [ite_eq_left hj, ih (n + 1 - (j + i)) (by omega) _ _ rfl]
+      by_cases hk : k = j
+      · subst hk; simp [hj]
+      · rw [Function.update_of_ne hk]
+        refine or_congr_right (and_congr_right fun _ => ?_)
+        constructor
+        · rintro ⟨h1, d, hd⟩
+          exact ⟨by omega, d + 1, by rw [Nat.mul_succ]; omega⟩
+        · rintro ⟨h1, d, hd⟩
+          rcases d with _ | d
+          · omega
+          · rw [Nat.mul_succ] at hd
+            exact ⟨by omega, d, by omega⟩
+    · rw [ite_eq_right hj]
+      constructor
+      · exact Or.inl
+      · rintro (h | h)
+        · exact h
+        · omega
+
+/-- The outer loop of the small sieve, from `i` on. `O c i` is the row of boxes after the loop that starts
+with the row `c` at `i`. If at the start just 0, 1 and the multiples `k ≥ p * p` of the primes `p` below `i`
+are crossed out, then at the end every box up to `n` is crossed out exactly when its number is not
+prime. -/
+theorem PrimeList.outer (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (c : ℕ → Bool) (i : ℕ) (hi : 2 ≤ i)
+    (hc : ∀ k ≤ n, c k = true ↔ k < 2 ∨ ∃ p < i, Nat.Prime p ∧ p * p ≤ k ∧ p ∣ k)
+    (k : ℕ) (hk : k ≤ n) : O c i k = true ↔ ¬ Nat.Prime k := by
+  induction h : n + 1 - i using Nat.strong_induction_on generalizing c i with
+  | _ m ih =>
+    rw [hO]
+    by_cases hin : i * i ≤ n
+    · have hile : i ≤ n := by nlinarith
+      rw [ite_eq_left hin]
+      refine ih (n + 1 - (i + 1)) (by omega) _ _ (by omega) ?_ rfl
+      intro q hq
+      have hprime : c i = true ↔ ¬ Nat.Prime i := by
+        rw [hc i hile]
+        constructor
+        · rintro (h | ⟨p, hp, hpp, -, hd⟩) hi'
+          · omega
+          · rcases (Nat.dvd_prime hi').mp hd with h' | h'
+            · exact hpp.one_lt.ne' h'
+            · omega
+        · intro hi'
+          obtain ⟨p, hp, hd, hle⟩ := PrimeList.small_factor i (by omega) hi'
+          exact Or.inr ⟨p, by nlinarith [hp.two_le], hp, hle, hd⟩
+      have hstep : (∃ p < i + 1, Nat.Prime p ∧ p * p ≤ q ∧ p ∣ q) ↔
+          (∃ p < i, Nat.Prime p ∧ p * p ≤ q ∧ p ∣ q) ∨ (Nat.Prime i ∧ i * i ≤ q ∧ i ∣ q) := by
+        constructor
+        · rintro ⟨p, hp, h'⟩
+          rcases Nat.lt_succ_iff_lt_or_eq.mp hp with hp | rfl
+          · exact Or.inl ⟨p, hp, h'⟩
+          · exact Or.inr h'
+        · rintro (⟨p, hp, h⟩ | h)
+          · exact ⟨p, by omega, h⟩
+          · exact ⟨i, by omega, h⟩
+      by_cases hci : c i = true
+      · have hnp := hprime.mp hci
+        rw [ite_eq_left hci, hc q hq, hstep]
+        simp [hnp]
+      · have hp : Nat.Prime i := by
+          by_contra hnp
+          exact hci (hprime.mpr hnp)
+        rw [ite_eq_right hci, PrimeList.inner n M hM c i (i * i) q (by omega), hc q hq, hstep, or_assoc]
+        refine or_congr_right (or_congr_right ?_)
+        constructor
+        · rintro ⟨-, h1, h2⟩
+          refine ⟨hp, h1, ?_⟩
+          have := Nat.dvd_add h2 (Dvd.intro i rfl : i ∣ i * i)
+          rwa [Nat.sub_add_cancel h1] at this
+        · rintro ⟨-, h1, h2⟩
+          exact ⟨hq, h1, Nat.dvd_sub h2 (Dvd.intro i rfl)⟩
+    · rw [ite_eq_right hin, hc k hk]
+      constructor
+      · rintro (h | ⟨p, -, hpp, hle, hd⟩) hk'
+        · exact absurd hk'.two_le (by omega)
+        · rcases (Nat.dvd_prime hk').mp hd with h' | rfl
+          · exact hpp.one_lt.ne' h'
+          · nlinarith [hpp.two_le]
+      · intro hk'
+        by_cases h2 : k < 2
+        · exact Or.inl h2
+        · obtain ⟨p, hp, hd, hle⟩ := PrimeList.small_factor k (by omega) hk'
+          refine Or.inr ⟨p, ?_, hp, hle, hd⟩
+          by_contra hpi
+          have := Nat.mul_le_mul (not_lt.mp hpi) (not_lt.mp hpi)
+          omega
+
+/-- Phase 1, the Rust function `small_sieve`. At the start only 0 and 1 are crossed out. The outer loop
+takes `i` from 2 on while `i * i ≤ n`. When `i` is not crossed out, the inner loop crosses out `i * i`,
+`i * i + i` and so on up to `n`. The numbers from 2 to `n` that are left are, for every `n`, the primes up
+to `n` in rising order. For `n` below 2 the function gives the empty list at once. -/
+theorem PrimeList.small_sieve (n : ℕ) (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c) :
+    (if n < 2 then []
+      else (List.range' 2 (n - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i) =
+      (List.range (n + 1)).filter fun m => Nat.Prime m := by
+  have hout := PrimeList.outer n M hM O hO (fun k => decide (k < 2)) 2 le_rfl (by
+    intro k _
+    simp only [decide_eq_true_eq, iff_self_or]
+    rintro ⟨p, hp, hpp, -⟩
+    exact absurd hpp.two_le (by omega))
+  split_ifs with h
+  · interval_cases n <;> simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one]
+  · refine PrimeList.same_list _ _ ((aux_pairwise _ _).filter _)
+      (List.pairwise_lt_range.filter _) fun m => ?_
+    simp only [List.mem_filter, List.mem_range'_1, List.mem_range, decide_eq_true_eq,
+      Bool.not_eq_true']
+    constructor
+    · rintro ⟨h1, h2⟩
+      refine ⟨by omega, ?_⟩
+      by_contra hc
+      rw [(hout m (by omega)).mpr hc] at h2
+      exact Bool.noConfusion h2
+    · rintro ⟨h1, h2⟩
+      refine ⟨⟨h2.two_le, by omega⟩, ?_⟩
+      by_contra hc
+      exact (hout m (by omega)).mp (by simpa using hc) h2
+
+/-- Where a small prime begins on a page, as `sieve_segment` finds it. `A lo p` is the first multiple of `p`
+from `lo` on, and `D lo p` the first odd one. For an odd `p` and any `lo`, `D lo p` is an odd multiple of
+`p` from `lo` on, and it is less than `2 * p` above `lo`. -/
+theorem PrimeList.begins (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (lo p : ℕ) (hp : p % 2 = 1) :
+    lo ≤ D lo p ∧ D lo p < lo + 2 * p ∧ D lo p % 2 = 1 ∧ p ∣ D lo p := by
+  have hr : lo % p < p := Nat.mod_lt _ (by omega)
+  have h1 : lo ≤ A lo p ∧ A lo p < lo + p ∧ p ∣ A lo p := by
+    rw [hA]
+    split_ifs with h
+    · exact ⟨le_rfl, by omega, Nat.dvd_of_mod_eq_zero h⟩
+    · refine ⟨by omega, by omega, lo / p + 1, ?_⟩
+      have := Nat.div_add_mod lo p
+      rw [Nat.mul_succ]
+      omega
+  rw [hD]
+  split_ifs with h
+  · exact ⟨by omega, by omega, by omega, Nat.dvd_add h1.2.2 (dvd_refl p)⟩
+  · exact ⟨by omega, by omega, by omega, h1.2.2⟩
+
+/-- The README's page from 101 to 200: there 7 begins at 105. And the example of the reference page, `prime 2`,
+whose page begins at 13: 3 and 5 begin at 15, 7 at 21 and 11 at 33. -/
+theorem PrimeList.begins_examples (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p) :
+    D 101 7 = 105 ∧ D 13 3 = 15 ∧ D 13 5 = 15 ∧ D 13 7 = 21 ∧ D 13 11 = 33 := by
+  simp [hA, hD]
+
+/-- Theorem 2 of the README, for a page: bit `i` stands for the number `lo + 2 * i`, and the odd multiples of
+an odd `p` stand `p` bits apart. If `d` is an odd multiple of `p` from `lo` on and less than `2 * p` above
+it, then `p` divides the number of bit `i` exactly when `i` is the bit of `d` or `p`, `2 * p`, ...
+bits after it. -/
+theorem PrimeList.stride (lo p d i : ℕ) (hlo : lo % 2 = 1) (hp : p % 2 = 1) (h1 : lo ≤ d)
+    (h2 : d < lo + 2 * p) (h3 : d % 2 = 1) (h4 : p ∣ d) :
+    p ∣ lo + 2 * i ↔ (d - lo) / 2 ≤ i ∧ p ∣ i - (d - lo) / 2 := by
+  have hcop : Nat.Coprime p 2 :=
+    ((Nat.Prime.coprime_iff_not_dvd Nat.prime_two).mpr (by omega)).symm
+  constructor
+  · intro h
+    have hle : (d - lo) / 2 ≤ i := by
+      by_contra hc
+      have hlt : lo + 2 * i < d := by omega
+      have h5 : p ∣ d - (lo + 2 * i) := Nat.dvd_sub h4 h
+      have h6 : d - (lo + 2 * i) = 2 * ((d - (lo + 2 * i)) / 2) := by omega
+      rw [h6] at h5
+      have := Nat.le_of_dvd (by omega) (hcop.dvd_of_dvd_mul_left h5)
+      omega
+    refine ⟨hle, hcop.dvd_of_dvd_mul_left ?_⟩
+    have h5 : p ∣ lo + 2 * i - d := Nat.dvd_sub h h4
+    rwa [show lo + 2 * i - d = 2 * (i - (d - lo) / 2) by omega] at h5
+  · rintro ⟨hle, h⟩
+    have h5 : p ∣ d + 2 * (i - (d - lo) / 2) := Nat.dvd_add h4 (Dvd.dvd.mul_left h 2)
+    rwa [show d + 2 * (i - (d - lo) / 2) = lo + 2 * i by omega] at h5
+
+/-- One bit in a row of bytes: bit `i` stands in byte `i / 8` at place `i % 8`. Setting it changes the
+answer for bit `i` and for no other bit. -/
+theorem PrimeList.bit (b : ℕ → ℕ) (i k : ℕ) :
+    Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8)) (k / 8) &&& 1 <<< (k % 8) = 0 ↔
+      k ≠ i ∧ b (k / 8) &&& 1 <<< (k % 8) = 0 := by
+  have key : ∀ x j : ℕ, x &&& 1 <<< j = 0 ↔ x.testBit j = false := by
+    intro x j
+    rw [Nat.one_shiftLeft]
+    constructor
+    · intro h
+      have := congrArg (fun y => y.testBit j) h
+      simpa [Nat.testBit_and] using this
+    · intro h
+      refine Nat.eq_of_testBit_eq fun t => ?_
+      rw [Nat.testBit_and, Nat.testBit_two_pow, Nat.zero_testBit]
+      by_cases ht : j = t
+      · subst ht; simp [h]
+      · simp [ht]
+  rw [key, key]
+  by_cases h : k / 8 = i / 8
+  · rw [h, Function.update_self, Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow,
+      Bool.or_eq_false_iff, decide_eq_false_iff_not, and_comm]
+    refine and_congr_left fun _ => ?_
+    constructor
+    · rintro h1 rfl; exact h1 rfl
+    · intro h1 h2; exact h1 (by omega)
+  · rw [Function.update_of_ne h]
+    have : k ≠ i := by rintro rfl; exact h rfl
+    simp [this]
+
+/-- A byte stays a byte: a number below 256 is below 256 after one of its bits is set. -/
+theorem PrimeList.byte (x i : ℕ) (hx : x < 256) : x ||| 1 <<< (i % 8) < 256 := by
+  refine Nat.or_lt_two_pow (n := 8) hx ?_
+  rw [Nat.one_shiftLeft]
+  exact Nat.pow_lt_pow_right (by norm_num) (Nat.mod_lt _ (by norm_num))
+
+/-- The crossing out of one prime on a page. `W b p n i` is the row of bytes after the loop that starts with
+the row `b` at bit `i` and sets every `p`-th bit below `n`. Afterwards a bit is 0 exactly when it was 0
+before and is not one of `i`, `i + p`, `i + 2 * p` and so on below `n`. -/
+theorem PrimeList.marks (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (b : ℕ → ℕ) (p n i k : ℕ) (hp : 0 < p) :
+    W b p n i (k / 8) &&& 1 <<< (k % 8) = 0 ↔
+      b (k / 8) &&& 1 <<< (k % 8) = 0 ∧ ¬ (k < n ∧ i ≤ k ∧ p ∣ k - i) := by
+  induction h : n - i using Nat.strong_induction_on generalizing b i with
+  | _ m ih =>
+    rw [hW]
+    by_cases hi : i < n
+    · rw [ite_eq_left hi, ih (n - (i + p)) (by omega) _ _ rfl, PrimeList.bit]
+      by_cases hk : k = i
+      · subst hk; simp [hi]
+      · rw [and_iff_right hk]
+        refine and_congr_right fun _ => not_congr (and_congr_right fun _ => ?_)
+        constructor
+        · rintro ⟨h1, d, hd⟩
+          exact ⟨by omega, d + 1, by rw [Nat.mul_succ]; omega⟩
+        · rintro ⟨h1, d, hd⟩
+          rcases d with _ | d
+          · omega
+          · rw [Nat.mul_succ] at hd
+            exact ⟨by omega, d, by omega⟩
+    · rw [ite_eq_right hi]
+      refine (and_iff_left ?_).symm
+      omega
+
+/-- All crossing out on a page. `C lo hi` is the row of bytes of the page of the odd numbers from `lo` up to,
+but not including, `hi`, after the loop over the list `P`: 2 is skipped, and a prime that begins at `hi` or
+later is skipped too. For every list `P` of primes and every bit of the page, the bit is 0 exactly when no
+odd prime of the list divides its number. -/
+theorem PrimeList.crossed (P : List ℕ) (hP : ∀ p ∈ P, Nat.Prime p) (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (lo hi i : ℕ) (hlo : lo % 2 = 1) (hi' : i < (hi - lo + 1) / 2) :
+    C lo hi (i / 8) &&& 1 <<< (i % 8) = 0 ↔ ∀ p ∈ P, p ≠ 2 → ¬ p ∣ lo + 2 * i := by
+  rw [hC]
+  have key : ∀ (Q : List ℕ) (b : ℕ → ℕ), (∀ p ∈ Q, Nat.Prime p) →
+      ((Q.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) b) (i / 8) &&& 1 <<< (i % 8) = 0 ↔
+      b (i / 8) &&& 1 <<< (i % 8) = 0 ∧ ∀ p ∈ Q, p ≠ 2 → ¬ p ∣ lo + 2 * i) := by
+    intro Q
+    induction Q with
+    | nil => intro b _; simp
+    | cons p Q ih =>
+      intro b hQ
+      rw [List.foldl_cons, ih _ fun q hq => hQ q (List.mem_cons_of_mem _ hq), List.forall_mem_cons,
+        ← and_assoc]
+      refine and_congr_left fun _ => ?_
+      by_cases h2 : p = 2
+      · simp [h2]
+      · have hpp := hQ p List.mem_cons_self
+        have hodd : p % 2 = 1 := hpp.eq_two_or_odd.resolve_left h2
+        obtain ⟨h3, h4, h5, h6⟩ := PrimeList.begins A D hA hD lo p hodd
+        have hs := PrimeList.stride lo p (D lo p) i hlo hodd h3 h4 h5 h6
+        rw [ite_eq_right h2]
+        by_cases h7 : hi ≤ D lo p
+        · rw [ite_eq_left h7]
+          refine (and_iff_left fun _ => ?_).symm
+          rw [hs]
+          omega
+        · rw [ite_eq_right h7, PrimeList.marks W hW _ _ _ _ _ hpp.pos, hs]
+          simp [h2, hi']
+  rw [key P _ hP]
+  simp
+
+/-- The bits of a page that stand for primes, read from the first to the last, give the primes `m` with
+`lo ≤ m < hi` in rising order. Here `lo` is odd and above 1. -/
+theorem PrimeList.read_off (lo hi : ℕ) (hlo : lo % 2 = 1) (h1 : 1 < lo) :
+    ((List.range ((hi - lo + 1) / 2)).filter fun i => Nat.Prime (lo + 2 * i)).map
+        (fun i => lo + 2 * i) =
+      (List.range' lo (hi - lo)).filter fun m => Nat.Prime m := by
+  refine PrimeList.same_list _ _ ?_ ((aux_pairwise _ _).filter _) fun m => ?_
+  · rw [List.pairwise_map]
+    exact (List.pairwise_lt_range.filter _).imp fun h => by omega
+  · simp only [List.mem_map, List.mem_filter, List.mem_range, List.mem_range'_1, decide_eq_true_eq]
+    constructor
+    · rintro ⟨i, ⟨h2, h3⟩, rfl⟩
+      exact ⟨by omega, h3⟩
+    · rintro ⟨h2, h3⟩
+      have := h3.eq_two_or_odd
+      exact ⟨(m - lo) / 2, ⟨by omega, by rwa [show lo + 2 * ((m - lo) / 2) = m by omega]⟩, by omega⟩
+
+/-- Phase 2, one page: the Rust function `sieve_segment`, called with `lo`, with `e` as its `limit`, with the
+primes up to `s` and with the page size `seg`. Its `hi` is the smaller of `lo + seg` and `e + 1`. `A lo p`
+is the first multiple of `p` from `lo` on and `D lo p` the first odd one. `W` is the loop that sets the
+bits of one prime, and `C lo hi` is the row of bytes after all primes, of which 2 and those that begin
+at `hi` or later are skipped. If `lo` is odd and above `s`, and `e` is below `(s + 1) * (s + 1)`, the
+bits that are still 0 give the primes `m` with `lo ≤ m < hi` in rising order, for every page size. -/
+theorem PrimeList.page (s seg : ℕ) (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = ((List.range (s + 1)).filter fun m => Nat.Prime m).foldl
+      (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (lo e : ℕ) (hlo : lo % 2 = 1) (hs : s < lo) (he : e < (s + 1) * (s + 1)) :
+    (if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2) =
+      (List.range' lo (min (lo + seg) (e + 1) - lo)).filter fun m => Nat.Prime m := by
+  split_ifs with h
+  · rw [Nat.sub_eq_zero_of_le h]; rfl
+  · generalize hh : min (lo + seg) (e + 1) = hi at *
+    have h1 : 1 < lo := by
+      by_contra hc
+      have : s = 0 := by omega
+      subst this
+      omega
+    rw [← PrimeList.read_off lo hi hlo h1]
+    simp only [Nat.mul_comm _ 2]
+    congr 1
+    refine List.filter_congr fun i hi' => ?_
+    rw [List.mem_range] at hi'
+    rw [decide_eq_decide, PrimeList.crossed _ (by simp) A D hA hD W hW C hC lo hi i hlo hi',
+      PrimeList.left s (lo + 2 * i) (by omega) (by omega) (by omega)]
+    constructor
+    · intro hp p hps hpp hd
+      refine hp p (by simp [hpp]; omega) ?_ hd
+      rintro rfl
+      omega
+    · intro hp p hpm _
+      simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hpm
+      exact hp p (by omega) hpm.2
+
+/-- The pages of one block. `S a e` is the list of the first numbers of the pages from `a` on: `a`, then
+`a + seg` and so on, as long as they are at most `e`. If `seg` is even, `a` is odd and at least `lo`, and
+`G` gives for every odd first number from `lo` on the primes of its page, then the pages put together give
+the primes from `a` to `e` in rising order. So nothing is lost or written twice where two pages meet. -/
+theorem PrimeList.pages (seg lo e : ℕ) (hseg : seg % 2 = 0) (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ a, lo ≤ a → a % 2 = 1 →
+      G a e = (List.range' a (min (a + seg) (e + 1) - a)).filter fun m => Nat.Prime m)
+    (S : ℕ → ℕ → List ℕ) (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (a : ℕ) (ha : lo ≤ a) (ha' : a % 2 = 1) :
+    (S a e).flatMap (fun b => G b e) =
+      (List.range' a (e + 1 - a)).filter fun m => Nat.Prime m := by
+  have h0 : 0 < seg := by
+    by_contra hc
+    obtain rfl : seg = 0 := by omega
+    have := congrArg List.length (hS 0 0)
+    simp at this
+  induction h : e - a using Nat.strong_induction_on generalizing a with
+  | _ m ih =>
+    rw [hS, List.flatMap_cons, hG a ha ha']
+    by_cases h1 : a + seg ≤ e
+    · rw [ite_eq_left h1, ih (e - (a + seg)) (by omega) _ (by omega) (by omega) rfl,
+        Nat.min_eq_left (by omega), ← List.filter_append, show a + seg - a = seg by omega,
+        List.range'_append_1, show seg + (e + 1 - (a + seg)) = e + 1 - a by omega]
+    · rw [ite_eq_right h1, Nat.min_eq_right (by omega)]
+      simp
+
+/-- The blocks of phase 2. `B a (o, t, d)` is the state after the loop that starts at the number `a` with the
+list `o`, the count `t` and `d` numbers done. Each turn takes the block from `a` to the smaller of
+`a + block - 1` and `L`, puts the primes of its pages behind the list, adds the length of every page to the
+count, and goes on behind the block. If `block` is even and above 0, and the pages from every odd number
+from `lo` on give the primes up to the end of the block, then a loop that starts at an odd `a` from `lo` on,
+with `a ≤ L + 1`, adds the primes from `a` to `L` in rising order, their number, and `L + 1 - a`. -/
+theorem PrimeList.blocks (L block lo : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (G S : ℕ → ℕ → List ℕ)
+    (hGS : ∀ a e, lo ≤ a → a % 2 = 1 → e ≤ L → (S a e).flatMap (fun b => G b e) =
+      (List.range' a (e + 1 - a)).filter fun m => Nat.Prime m)
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+          (fun b => G b (min (a + block - 1) L)),
+        t + ((S a (min (a + block - 1) L)).map fun b => (G b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d))
+    (a : ℕ) (ha : lo ≤ a) (ha' : a % 2 = 1) (haL : a ≤ L + 1) (o : List ℕ) (t d : ℕ) :
+    B a (o, t, d) = (o ++ (List.range' a (L + 1 - a)).filter (fun m => Nat.Prime m),
+      t + ((List.range' a (L + 1 - a)).filter fun m => Nat.Prime m).length, d + (L + 1 - a)) := by
+  induction h : L + 1 - a using Nat.strong_induction_on generalizing a o t d with
+  | _ m ih =>
+    subst h
+    rw [hB]
+    by_cases h1 : a ≤ L
+    · rw [ite_eq_left h1, ← List.length_flatMap, hGS a _ ha ha' (Nat.min_le_right _ _)]
+      by_cases h2 : a + block - 1 ≤ L
+      · rw [Nat.min_eq_left h2, show a + block - 1 + 1 = a + block by omega,
+          ih (L + 1 - (a + block)) (by omega) (a + block) (by omega) (by omega) (by omega) _ _ _ rfl,
+          List.append_assoc, ← List.filter_append, Nat.add_assoc, ← List.length_append,
+          ← List.filter_append, show a + block - a = block by omega, List.range'_append_1,
+          show block + (L + 1 - (a + block)) = L + 1 - a by omega]
+        congr 2
+        omega
+      · rw [Nat.min_eq_right (by omega), hB, ite_eq_right (by omega)]
+        congr 2
+        omega
+    · rw [ite_eq_right h1, show L + 1 - a = 0 by omega]
+      simp
+
+/-- The primes up to `s`, and then the primes from the first odd number above `s` on, are the primes up to
+`L`. The number in between, `s + 1` for an odd `s`, is even and above 2. Here `2 ≤ s` and `s ≤ L`. -/
+theorem PrimeList.joined (s L : ℕ) (hs : 2 ≤ s) (hL : s ≤ L) :
+    ((List.range (s + 1)).filter fun m => Nat.Prime m) ++
+        (List.range' (s + 1 + s % 2) (L + 1 - (s + 1 + s % 2))).filter (fun m => Nat.Prime m) =
+      (List.range (L + 1)).filter fun m => Nat.Prime m := by
+  refine PrimeList.same_list _ _ ?_ (List.pairwise_lt_range.filter _) fun m => ?_
+  · rw [List.pairwise_append]
+    refine ⟨List.pairwise_lt_range.filter _, (aux_pairwise _ _).filter _, ?_⟩
+    intro a ha b hb
+    simp only [List.mem_filter, List.mem_range, List.mem_range'_1] at ha hb
+    omega
+  · simp only [List.mem_append, List.mem_filter, List.mem_range, List.mem_range'_1,
+      decide_eq_true_eq]
+    constructor
+    · rintro (⟨h1, h2⟩ | ⟨h1, h2⟩)
+      · exact ⟨by omega, h2⟩
+      · exact ⟨by omega, h2⟩
+    · rintro ⟨h1, h2⟩
+      have := h2.eq_two_or_odd
+      by_cases h3 : m < s + 1
+      · exact Or.inl ⟨h3, h2⟩
+      · exact Or.inr ⟨by omega, h2⟩
+
+/-- The whole Rust function `find_primes_sized` for the limit `L`, with its `sqrt_limit` as `s`. `M` and `O`
+are the two loops of `small_sieve`, and `P` is its list of the primes up to `s`. `A`, `D`, `W` and `C` are
+the crossing out on a page, as in `PrimeList.page`, `G lo e` is the list that `sieve_segment` returns, `S` the
+first numbers of the pages of a block, and `B` the loop over the blocks. The three results are the list of
+the numbers written, the running count, and how many numbers phase 2 has gone through. For every even page
+size and every even block size above 0, and for every `s` from 2 to `L` with `L` below
+`(s + 1) * (s + 1)`, the list is the list of the primes up to `L` in rising order, the count is the
+number of primes up to `L`, and the last result is how many numbers there are from the first odd one above
+`s` to `L`. The Rust program sieves the pages of a block at the same time; here `G` is a function of the page
+alone, and the results are joined in order, as in the program.
+For `L` below 2, where no `s` fits, the function gives an empty list at once. A page size of 0 has no such `S`. -/
+theorem PrimeList.program (L block seg s : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (hseg : seg % 2 = 0) (hs : 2 ≤ s) (hsL : s ≤ L)
+    (hL : L < (s + 1) * (s + 1))
+    (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i (j + i) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ s then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (P : List ℕ) (hP : P = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (S : ℕ → ℕ → List ℕ) (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+          (fun b => G b (min (a + block - 1) L)),
+        t + ((S a (min (a + block - 1) L)).map fun b => (G b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d)) :
+    (if L ≤ s then (P, P.length, 0)
+      else B (s + 1 + s % 2) (P, P.length, 0)) =
+      ((List.range (L + 1)).filter fun m => Nat.Prime m, Nat.primeCounting L,
+        L + 1 - (s + 1 + s % 2)) := by
+  have hcount : Nat.primeCounting L = ((List.range (L + 1)).filter fun m => Nat.Prime m).length := by
+    rw [← List.countP_eq_length_filter]; rfl
+  rw [PrimeList.small_sieve s M hM O hO] at hP
+  subst hP
+  rw [hcount]
+  split_ifs with h2
+  · obtain rfl : L = s := le_antisymm h2 hsL
+    rw [show L + 1 - (L + 1 + L % 2) = 0 by omega]
+  · have hpage : ∀ e ≤ L, ∀ a, s + 1 + s % 2 ≤ a → a % 2 = 1 →
+        G a e = (List.range' a (min (a + seg) (e + 1) - a)).filter fun m => Nat.Prime m := by
+      intro e he a ha ha'
+      rw [hG]
+      exact PrimeList.page s seg A D hA hD W hW C hC a e ha' (by omega) (by omega)
+    rw [PrimeList.blocks L block (s + 1 + s % 2) hb hb₀ G S (fun a e ha ha' he =>
+      PrimeList.pages seg (s + 1 + s % 2) e hseg G (hpage e he) S hS a ha ha') B hB _ le_rfl
+      (by omega) (by omega), ← List.length_append, PrimeList.joined s L hs hsL, Nat.zero_add]
+
+/-- There are such loops for the small sieve: the conditions of `PrimeList.small_sieve` can hold for every
+`n`. -/
+theorem PrimeList.small_sieve_exists (n : ℕ) :
+    ∃ (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool)) (O : (ℕ → Bool) → ℕ → (ℕ → Bool)),
+      (∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c) ∧
+      (∀ c i, O c i =
+        if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c) := by
+  have hM : ∃ M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool), ∀ c i j,
+      M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c := by
+    have h : ∀ i, ∃ F : (ℕ → Bool) → ℕ → (ℕ → Bool), ∀ c j,
+        F c j = if j ≤ n then F (Function.update c j true) (j + i) else c := by
+      intro i
+      rcases Nat.eq_zero_or_pos i with rfl | hi
+      · exact ⟨fun c j => if j ≤ n then Function.update c j true else c, fun c j => by
+          by_cases h : j ≤ n <;> simp [h]⟩
+      · obtain ⟨F, hF⟩ := PrimeList.loop_exists ((ℕ → Bool) × ℕ) (fun x => decide (x.2 ≤ n))
+          (fun x => (Function.update x.1 x.2 true, x.2 + i)) (fun x => n + 1 - x.2)
+          (fun x hx => by simp only [decide_eq_true_eq] at hx ⊢; omega)
+        refine ⟨fun c j => (F (c, j)).1, fun c j => ?_⟩
+        simp only
+        rw [hF]
+        by_cases h : j ≤ n <;> simp [h]
+    choose F hF using h
+    exact ⟨fun c i j => F i c j, fun c i j => hF i c j⟩
+  obtain ⟨M, hM⟩ := hM
+  obtain ⟨F, hF⟩ := PrimeList.loop_exists ((ℕ → Bool) × ℕ) (fun x => decide (x.2 * x.2 ≤ n))
+    (fun x => (if x.1 x.2 = true then x.1 else M x.1 x.2 (x.2 * x.2), x.2 + 1))
+    (fun x => n + 1 - x.2) (fun x hx => by
+      simp only [decide_eq_true_eq] at hx ⊢
+      have := Nat.le_mul_self x.2
+      omega)
+  refine ⟨M, fun c i => (F (c, i)).1, hM, fun c i => ?_⟩
+  simp only
+  rw [hF]
+  by_cases h : i * i ≤ n <;> simp [h]
+
+/-- There is such a loop for the crossing out of one prime on a page: the condition of `PrimeList.marks` can
+hold. -/
+theorem PrimeList.marks_exists :
+    ∃ W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ), ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b := by
+  have h : ∀ p n, ∃ F : (ℕ → ℕ) → ℕ → (ℕ → ℕ), ∀ b i, F b i = if i < n then
+      F (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) (i + p) else b := by
+    intro p n
+    rcases Nat.eq_zero_or_pos p with rfl | hp
+    · exact ⟨fun b i => if i < n then
+        Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8)) else b, fun b i => by
+        by_cases h : i < n <;> simp [h, Nat.or_assoc]⟩
+    · obtain ⟨F, hF⟩ := PrimeList.loop_exists ((ℕ → ℕ) × ℕ) (fun x => decide (x.2 < n))
+        (fun x => (Function.update x.1 (x.2 / 8) (x.1 (x.2 / 8) ||| 1 <<< (x.2 % 8)), x.2 + p))
+        (fun x => n - x.2) (fun x hx => by simp only [decide_eq_true_eq] at hx ⊢; omega)
+      refine ⟨fun b i => (F (b, i)).1, fun b i => ?_⟩
+      simp only
+      rw [hF]
+      by_cases h : i < n <;> simp [h]
+  choose F hF using h
+  exact ⟨fun b p n i => F p n b i, fun b p n i => hF p n b i⟩
+
+/-- For every page size above 0 there are such lists of first numbers: the condition of `PrimeList.pages` on
+`S` can hold. -/
+theorem PrimeList.pages_exists (seg : ℕ) (hseg₀ : 0 < seg) :
+    ∃ S : ℕ → ℕ → List ℕ, ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [] := by
+  have h : ∀ e, ∃ F : ℕ → List ℕ, ∀ a, F a = a :: if a + seg ≤ e then F (a + seg) else [] := by
+    intro e
+    refine ⟨fun a => a :: (List.range ((e - a) / seg)).map fun k => a + (k + 1) * seg,
+      fun a => ?_⟩
+    by_cases h : a + seg ≤ e
+    · have h1 : (e - a) / seg = (e - (a + seg)) / seg + 1 := by
+        rw [show e - a = e - (a + seg) + seg by omega, Nat.add_div_right _ hseg₀]
+      simp only [h, ite_true]
+      rw [h1, List.range_succ_eq_map, List.map_cons, List.map_map]
+      simp only [Nat.zero_add, Nat.one_mul]
+      congr 2
+      refine List.map_congr_left fun k _ => ?_
+      simp only [Function.comp, Nat.succ_eq_add_one]
+      ring
+    · have h1 : (e - a) / seg = 0 := Nat.div_eq_of_lt (by omega)
+      simp [h, h1]
+  choose F hF using h
+  exact ⟨fun a e => F e a, fun a e => hF e a⟩
+
+/-- There is such a run: for every limit `L`, every `s`, every page size above 0 and every block size above 0
+the conditions of `PrimeList.program` on the functions can hold together. All loops end. -/
+theorem PrimeList.run_exists (L block seg s : ℕ) (hb₀ : 0 < block) (hseg₀ : 0 < seg) :
+    ∃ (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool)) (O : (ℕ → Bool) → ℕ → (ℕ → Bool)) (P : List ℕ)
+      (A D : ℕ → ℕ → ℕ) (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ)) (C : ℕ → ℕ → (ℕ → ℕ))
+      (G S : ℕ → ℕ → List ℕ) (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ),
+      (∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i (j + i) else c) ∧
+      (∀ c i, O c i =
+        if i * i ≤ s then O (if c i = true then c else M c i (i * i)) (i + 1) else c) ∧
+      (P = if s < 2 then []
+        else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i) ∧
+      (∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+      (∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p) ∧
+      (∀ b p n i, W b p n i = if i < n then
+        W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b) ∧
+      (∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0) ∧
+      (∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+        else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+          C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2) ∧
+      (∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else []) ∧
+      (∀ a o t d, B a (o, t, d) = if a ≤ L then
+        B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+            (fun b => G b (min (a + block - 1) L)),
+          t + ((S a (min (a + block - 1) L)).map fun b =>
+            (G b (min (a + block - 1) L)).length).sum,
+          d + (min (a + block - 1) L - a + 1)) else (o, t, d)) := by
+  obtain ⟨M, O, hM, hO⟩ := PrimeList.small_sieve_exists s
+  obtain ⟨W, hW⟩ := PrimeList.marks_exists
+  obtain ⟨S, hS⟩ := PrimeList.pages_exists seg hseg₀
+  have hB : ∀ G : ℕ → ℕ → List ℕ, ∃ B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ, ∀ a o t d,
+      B a (o, t, d) = if a ≤ L then
+        B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+            (fun b => G b (min (a + block - 1) L)),
+          t + ((S a (min (a + block - 1) L)).map fun b =>
+            (G b (min (a + block - 1) L)).length).sum,
+          d + (min (a + block - 1) L - a + 1)) else (o, t, d) := by
+    intro G
+    obtain ⟨F, hF⟩ := PrimeList.loop_exists (ℕ × List ℕ × ℕ × ℕ) (fun x => decide (x.1 ≤ L))
+      (fun x => (min (x.1 + block - 1) L + 1,
+        x.2.1 ++ (S x.1 (min (x.1 + block - 1) L)).flatMap
+          (fun b => G b (min (x.1 + block - 1) L)),
+        x.2.2.1 + ((S x.1 (min (x.1 + block - 1) L)).map fun b =>
+          (G b (min (x.1 + block - 1) L)).length).sum,
+        x.2.2.2 + (min (x.1 + block - 1) L - x.1 + 1)))
+      (fun x => L + 1 - x.1) (fun x hx => by simp only [decide_eq_true_eq] at hx ⊢; omega)
+    refine ⟨fun a x => (F (a, x)).2, fun a o t d => ?_⟩
+    simp only
+    rw [hF]
+    by_cases h : a ≤ L <;> simp [h]
+  obtain ⟨P, hP⟩ : ∃ P : List ℕ, P = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i := ⟨_, rfl⟩
+  obtain ⟨A, hA⟩ : ∃ A : ℕ → ℕ → ℕ, ∀ lo p, A lo p =
+      if lo % p = 0 then lo else lo + (p - lo % p) := ⟨_, fun _ _ => rfl⟩
+  obtain ⟨D, hD⟩ : ∃ D : ℕ → ℕ → ℕ, ∀ lo p, D lo p =
+      if A lo p % 2 = 0 then A lo p + p else A lo p := ⟨_, fun _ _ => rfl⟩
+  obtain ⟨C, hC⟩ : ∃ C : ℕ → ℕ → (ℕ → ℕ), ∀ lo hi, C lo hi = P.foldl (fun b p =>
+      if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0 := ⟨_, fun _ _ => rfl⟩
+  obtain ⟨G, hG⟩ : ∃ G : ℕ → ℕ → List ℕ, ∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2 :=
+    ⟨_, fun _ _ => rfl⟩
+  obtain ⟨B, hB⟩ := hB G
+  exact ⟨M, O, P, A, D, W, C, G, S, B, hM, hO, hP, hA, hD, hW, hC, hG, hS, hB⟩
+
+/-- A page size of 0 has no run: no list `S` of first numbers meets the condition, because each list would
+have to be longer than itself. In the Rust program that loop would never end. -/
+theorem PrimeList.no_page :
+    ¬ ∃ S : ℕ → ℕ → List ℕ, ∀ a e, S a e = a :: if a + 0 ≤ e then S (a + 0) e else [] := by
+  rintro ⟨S, hS⟩
+  have := congrArg List.length (hS 0 0)
+  simp at this
+
+/-- `PrimeList.program` needs a block size above 0. With 0 the loop over the blocks would never move on, and
+its condition then says nothing about the result: whatever the pages give, some `B` meets the condition for
+the limit 5 and ends with the empty list. -/
+theorem PrimeList.no_block (G S : ℕ → ℕ → List ℕ) :
+    ∃ B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ, (∀ a o t d, B a (o, t, d) = if a ≤ 5 then
+      B (min (a + 0 - 1) 5 + 1) (o ++ (S a (min (a + 0 - 1) 5)).flatMap
+          (fun b => G b (min (a + 0 - 1) 5)),
+        t + ((S a (min (a + 0 - 1) 5)).map fun b => (G b (min (a + 0 - 1) 5)).length).sum,
+        d + (min (a + 0 - 1) 5 - a + 1)) else (o, t, d)) ∧ (B 3 ([2], 1, 0)).1 = [] := by
+  refine ⟨fun a x => if a ≤ 5 then ([], 0, 0) else x, fun a o t d => ?_, by simp⟩
+  by_cases h : a ≤ 5
+  · have h2 : min (a + 0 - 1) 5 + 1 ≤ 5 := by omega
+    simp only [h, h2, ite_true]
+  · simp only [h, ite_false]
+
+/-- The other conditions are needed. Here the functions of `PrimeList.program` are given for all sizes at
+once: `P s`, `C s`, `G s seg`, `S seg`, `B L block seg s`, and `R L block seg s` is the list that is written.
+By `PrimeList.run_exists` there are such functions.
+For a page: from the even number 4 on it gives 4; with 3 as a small prime the page that begins at 3 loses the 3;
+and with 2 as the only small prime it gives 9.
+For the program: `s = 2` is too small for the limit 9 and gives 9; `s = 3` is above the limit 2 and gives 3;
+`s = 1` loses the 2; blocks of 3 numbers give 6 and 8 and lose 7; pages of 3 numbers give 6. -/
+theorem PrimeList.needed (M : ℕ → (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ s c i j, M s c i j = if j ≤ s then M s (Function.update c j true) i (j + i) else c)
+    (O : ℕ → (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ s c i, O s c i =
+      if i * i ≤ s then O s (if c i = true then c else M s c i (i * i)) (i + 1) else c)
+    (P : ℕ → List ℕ) (hP : ∀ s, P s = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O s (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (C : ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ s lo hi, C s lo hi = (P s).foldl (fun b p => if p = 2 then b else
+      if hi ≤ D lo p then b else W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → ℕ → ℕ → List ℕ)
+    (hG : ∀ s seg lo e, G s seg lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C s lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (S : ℕ → ℕ → ℕ → List ℕ) (hS : ∀ seg a e, 0 < seg →
+      S seg a e = a :: if a + seg ≤ e then S seg (a + seg) e else [])
+    (B : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ L block seg s a o t d, 0 < block → B L block seg s a (o, t, d) = if a ≤ L then
+      B L block seg s (min (a + block - 1) L + 1)
+        (o ++ (S seg a (min (a + block - 1) L)).flatMap
+          (fun b => G s seg b (min (a + block - 1) L)),
+        t + ((S seg a (min (a + block - 1) L)).map fun b =>
+          (G s seg b (min (a + block - 1) L)).length).sum,
+        d + (min (a + block - 1) L - a + 1)) else (o, t, d))
+    (R : ℕ → ℕ → ℕ → ℕ → List ℕ)
+    (hR : ∀ L block seg s, R L block seg s = (if L ≤ s then (P s, (P s).length, 0)
+      else B L block seg s (s + 1 + s % 2) (P s, (P s).length, 0)).1) :
+    G 2 2 4 5 = [4] ∧ G 3 2 3 4 = [] ∧ G 2 2 9 9 = [9] ∧
+      R 9 2 2 2 = [2, 3, 5, 7, 9] ∧ R 2 2 2 3 = [2, 3] ∧ R 2 2 2 1 = [] ∧
+      R 8 3 2 2 = [2, 3, 5, 6, 8] ∧ R 8 4 3 2 = [2, 3, 5, 6, 7] := by
+  have hP' : ∀ s, P s = (List.range (s + 1)).filter fun m => Nat.Prime m := fun s => by
+    rw [hP]; exact PrimeList.small_sieve s (M s) (hM s) (O s) (hO s)
+  have p1 : P 1 = [] := by
+    rw [hP']; simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one]
+  have p2 : P 2 = [2] := by
+    rw [hP']; simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one, Nat.prime_two]
+  have p3 : P 3 = [2, 3] := by
+    rw [hP']
+    simp [List.range_succ, Nat.not_prime_zero, Nat.not_prime_one, Nat.prime_two, Nat.prime_three]
+  have c2 : ∀ lo hi, C 2 lo hi = fun _ => 0 := fun lo hi => by rw [hC, p2]; simp
+  have g2 : ∀ seg lo e, G 2 seg lo e =
+      (List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).map fun i => lo + i * 2 := by
+    intro seg lo e
+    rw [hG, c2]
+    split_ifs with h
+    · rw [Nat.sub_eq_zero_of_le h]; rfl
+    · simp
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp [g2]
+  · have hw : W (fun _ => 0) 3 1 0 = Function.update (fun _ => 0) 0 1 := by
+      rw [hW, hW]; simp
+    rw [hG]
+    simp [hC, p3, hD, hA, hw, List.range_succ]
+  · simp [g2]
+  · rw [hR, p2]
+    simp [hB, hS, g2, List.range_succ]
+  · rw [hR, p3]; simp
+  · rw [hR, p1]
+    simp [hB]
+  · rw [hR, p2]
+    simp [hB, hS, g2, List.range_succ]
+  · rw [hR, p2]
+    simp [hB, hS, g2, List.range_succ]
+
+/-- The inner loop of the small sieve, once with whole numbers (`M`) and once with sums that are cut off at the
+word size `U` (`M'`). If `n + i` is below `U`, both leave the same boxes. -/
+theorem PrimeList.inner_words (n U : ℕ) (M M' : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (hM' : ∀ c i j, M' c i j =
+      if j ≤ n then M' (Function.update c j true) i ((j + i) % U) else c)
+    (c : ℕ → Bool) (i j : ℕ) (hi : 0 < i) (hU : n + i < U) : M' c i j = M c i j := by
+  induction h : n + 1 - j using Nat.strong_induction_on generalizing c j with
+  | _ m ih =>
+    rw [hM, hM']
+    by_cases hj : j ≤ n
+    · rw [ite_eq_left hj, ite_eq_left hj, Nat.mod_eq_of_lt (by omega : j + i < U),
+        ih (n + 1 - (j + i)) (by omega) _ _ rfl]
+    · rw [ite_eq_right hj, ite_eq_right hj]
+
+/-- The same for the outer loop: if `(n + 2) * (n + 2)` is below `U`, the small sieve leaves the same boxes with
+whole numbers (`M` and `O`) and with numbers that are cut off at `U` (`M'` and `O'`). -/
+theorem PrimeList.outer_words (n U : ℕ) (hU : (n + 2) * (n + 2) < U)
+    (M M' : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c)
+    (hM' : ∀ c i j, M' c i j =
+      if j ≤ n then M' (Function.update c j true) i ((j + i) % U) else c)
+    (O O' : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i =
+      if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c)
+    (hO' : ∀ c i, O' c i = if i * i % U ≤ n then
+      O' (if c i = true then c else M' c i (i * i % U)) ((i + 1) % U) else c)
+    (c : ℕ → Bool) (i : ℕ) (hi : 0 < i) (hin : i ≤ n + 2) : O' c i = O c i := by
+  induction h : n + 2 - i using Nat.strong_induction_on generalizing c i with
+  | _ m ih =>
+    have h1 := Nat.mul_le_mul hin hin
+    rw [hO, hO', Nat.mod_eq_of_lt (by omega : i * i < U)]
+    by_cases h2 : i * i ≤ n
+    · have h3 := Nat.le_mul_of_pos_left i hi
+      have h4 : n + i < U := by nlinarith
+      rw [ite_eq_left h2, ite_eq_left h2, Nat.mod_eq_of_lt (by omega : i + 1 < U),
+        PrimeList.inner_words n U M M' hM hM' c i (i * i) hi h4,
+        ih (n + 2 - (i + 1)) (by omega) _ _ (by omega) (by omega) rfl]
+    · rw [ite_eq_right h2, ite_eq_right h2]
+
+/-- The same for the loop that sets the bits of one prime on a page, if `n + p` is below `U`. -/
+theorem PrimeList.marks_words (U : ℕ) (W W' : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (hW' : ∀ b p n i, W' b p n i = if i < n then
+      W' (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (b : ℕ → ℕ) (p n i : ℕ) (hp : 0 < p) (hU : n + p < U) : W' b p n i = W b p n i := by
+  induction h : n - i using Nat.strong_induction_on generalizing b i with
+  | _ m ih =>
+    rw [hW, hW']
+    by_cases hi : i < n
+    · rw [ite_eq_left hi, ite_eq_left hi, Nat.mod_eq_of_lt (by omega : i + p < U),
+        ih (n - (i + p)) (by omega) _ _ rfl]
+    · rw [ite_eq_right hi, ite_eq_right hi]
+
+/-- The same for a whole page with the primes `P`, all of them at most `s`: if `e + seg + 2 * s + 1` is below `U`,
+a page that begins at `lo ≤ e` gives the same list with whole numbers and with numbers that are cut off at
+`U`. -/
+theorem PrimeList.page_words (s seg U : ℕ) (P : List ℕ) (hP : ∀ p ∈ P, 0 < p ∧ p ≤ s)
+    (A A' D D' : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
+    (hA' : ∀ lo p, A' lo p = if lo % p = 0 then lo else (lo + (p - lo % p)) % U)
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
+    (hD' : ∀ lo p, D' lo p = if A' lo p % 2 = 0 then (A' lo p + p) % U else A' lo p)
+    (W W' : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b)
+    (hW' : ∀ b p n i, W' b p n i = if i < n then
+      W' (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (C C' : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (hC' : ∀ lo hi, C' lo hi = P.foldl (fun b p => if p = 2 then b else
+      if hi ≤ D' lo p then b else W' b p ((hi - lo + 1) / 2) ((D' lo p - lo) / 2)) fun _ => 0)
+    (G G' : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min (lo + seg) (e + 1) ≤ lo then []
+      else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+        C lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2)
+    (hG' : ∀ lo e, G' lo e = if min ((lo + seg) % U) ((e + 1) % U) ≤ lo then []
+      else ((List.range ((min ((lo + seg) % U) ((e + 1) % U) - lo + 1) / 2)).filter fun i =>
+        C' lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
+          fun i => (lo + i * 2) % U)
+    (lo e : ℕ) (hlo : lo ≤ e) (hU : e + seg + 2 * s + 1 < U) : G' lo e = G lo e := by
+  have hDD : ∀ p ∈ P, D' lo p = D lo p := by
+    intro p hp
+    obtain ⟨h1, h2⟩ := hP p hp
+    have h3 : A' lo p = A lo p ∧ A lo p ≤ lo + p := by
+      rw [hA, hA', Nat.mod_eq_of_lt (by omega : lo + (p - lo % p) < U)]
+      refine ⟨rfl, ?_⟩
+      split_ifs <;> omega
+    rw [hD, hD', h3.1, Nat.mod_eq_of_lt (by omega : A lo p + p < U)]
+  have hCC : ∀ hi ≤ e + 1, C' lo hi = C lo hi := by
+    intro hi hhi
+    rw [hC, hC']
+    refine List.foldl_ext _ _ _ fun b p hp => ?_
+    obtain ⟨h1, h2⟩ := hP p hp
+    rw [hDD p hp, PrimeList.marks_words U W W' hW hW' b p _ _ h1 (by omega)]
+  rw [hG, hG', Nat.mod_eq_of_lt (by omega : lo + seg < U), Nat.mod_eq_of_lt (by omega : e + 1 < U),
+    hCC _ (Nat.min_le_right _ _)]
+  split_ifs with h
+  · rfl
+  · refine List.map_congr_left fun i hi => Nat.mod_eq_of_lt ?_
+    simp only [List.mem_filter, List.mem_range] at hi
+    omega
+
+/-- The same for the first numbers of the pages of a block, if `e + seg` is below `U`. Every one of them is at
+most `e` when the block begins at `a ≤ e`. -/
+theorem PrimeList.pages_words (seg U : ℕ) (hseg₀ : 0 < seg) (S S' : ℕ → ℕ → List ℕ)
+    (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
+    (hS' : ∀ a e, S' a e = a :: if (a + seg) % U ≤ e then S' ((a + seg) % U) e else [])
+    (a e : ℕ) (ha : a ≤ e) (hU : e + seg < U) : S' a e = S a e ∧ ∀ b ∈ S a e, b ≤ e := by
+  induction h : e - a using Nat.strong_induction_on generalizing a with
+  | _ m ih =>
+    rw [hS, hS', Nat.mod_eq_of_lt (by omega : a + seg < U)]
+    by_cases h1 : a + seg ≤ e
+    · obtain ⟨h2, h3⟩ := ih (e - (a + seg)) (by omega) (a + seg) h1 rfl
+      rw [ite_eq_left h1, ite_eq_left h1, h2]
+      exact ⟨rfl, List.forall_mem_cons.mpr ⟨ha, h3⟩⟩
+    · rw [ite_eq_right h1, ite_eq_right h1]
+      exact ⟨rfl, by simpa using ha⟩
+
+/-- `PrimeList.program` with the numbers of the machine. Every sum and product of the program is cut off at the
+word size `U`, as an unsigned number of a release build is. If `L + block + seg + (s + 2) * (s + 2)` is below
+`U`, the three results are the same as with whole numbers: the primes up to `L`, their number, and the size
+of phase 2. By `PrimeList.fits` the program's own sizes meet this with 64 bits for every limit up to
+10^18. -/
+theorem PrimeList.program_words (L block seg s U : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
+    (hseg : seg % 2 = 0) (hseg₀ : 0 < seg) (hs : 2 ≤ s) (hsL : s ≤ L)
+    (hL : L < (s + 1) * (s + 1)) (hU : L + block + seg + (s + 2) * (s + 2) < U)
+    (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+    (hM : ∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i ((j + i) % U) else c)
+    (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+    (hO : ∀ c i, O c i = if i * i % U ≤ s then
+      O (if c i = true then c else M c i (i * i % U)) ((i + 1) % U) else c)
+    (P : List ℕ) (hP : P = if s < 2 then []
+      else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i)
+    (A D : ℕ → ℕ → ℕ)
+    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else (lo + (p - lo % p)) % U)
+    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then (A lo p + p) % U else A lo p)
+    (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+    (hW : ∀ b p n i, W b p n i = if i < n then
+      W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b)
+    (C : ℕ → ℕ → (ℕ → ℕ))
+    (hC : ∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+      W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0)
+    (G : ℕ → ℕ → List ℕ)
+    (hG : ∀ lo e, G lo e = if min ((lo + seg) % U) ((e + 1) % U) ≤ lo then []
+      else ((List.range ((min ((lo + seg) % U) ((e + 1) % U) - lo + 1) / 2)).filter fun i =>
+        C lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
+          fun i => (lo + i * 2) % U)
+    (S : ℕ → ℕ → List ℕ)
+    (hS : ∀ a e, S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else [])
+    (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+    (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
+      B ((min ((a + block) % U - 1) L + 1) % U)
+        (o ++ (S a (min ((a + block) % U - 1) L)).flatMap
+          (fun b => G b (min ((a + block) % U - 1) L)),
+        (t + ((S a (min ((a + block) % U - 1) L)).map fun b =>
+          (G b (min ((a + block) % U - 1) L)).length).sum) % U,
+        (d + (min ((a + block) % U - 1) L - a + 1)) % U) else (o, t, d)) :
+    (if L ≤ s then (P, P.length, 0) else B ((s + 1 + s % 2) % U) (P, P.length, 0)) =
+      ((List.range (L + 1)).filter fun m => Nat.Prime m, Nat.primeCounting L,
+        L + 1 - (s + 1 + s % 2)) := by
+  obtain ⟨M₀, O₀, P₀, A₀, D₀, W₀, C₀, G₀, S₀, B₀, hM₀, hO₀, hP₀, hA₀, hD₀, hW₀, hC₀, hG₀, hS₀, hB₀⟩ :=
+    PrimeList.run_exists L block seg s hb₀ hseg₀
+  have hmain := PrimeList.program L block seg s hb hb₀ hseg hs hsL hL M₀ hM₀ O₀ hO₀ P₀ hP₀ A₀ D₀ hA₀ hD₀
+    W₀ hW₀ C₀ hC₀ G₀ hG₀ S₀ hS₀ B₀ hB₀
+  have hPP : P = P₀ := by
+    rw [hP, hP₀, PrimeList.outer_words s U (by omega) M₀ M hM₀ hM O₀ O hO₀ hO _ 2 (by omega) (by omega)]
+  subst hPP
+  have hP₁ : P = (List.range (s + 1)).filter fun m => Nat.Prime m := by
+    rw [hP₀]; exact PrimeList.small_sieve s M₀ hM₀ O₀ hO₀
+  have hP₂ : ∀ p ∈ P, 0 < p ∧ p ≤ s := by
+    intro p hp
+    rw [hP₁] at hp
+    simp only [List.mem_filter, List.mem_range, decide_eq_true_eq] at hp
+    exact ⟨hp.2.pos, by omega⟩
+  have hlen : P.length ≤ s + 1 := by
+    rw [hP₁]; exact (List.length_filter_le _ _).trans (by simp)
+  have h2s : 2 * s + 4 ≤ (s + 2) * (s + 2) := by nlinarith
+  have hGG : ∀ e ≤ L, ∀ b ≤ e, G b e = G₀ b e := fun e he b hbe =>
+    PrimeList.page_words s seg U P hP₂ A₀ A D₀ D hA₀ hA hD₀ hD W₀ W hW₀ hW C₀ C hC₀ hC G₀ G hG₀ hG b e hbe
+      (by omega)
+  have hC₁ : ∀ lo hi, C₀ lo hi = ((List.range (s + 1)).filter fun m => Nat.Prime m).foldl
+      (fun b p => if p = 2 then b else if hi ≤ D₀ lo p then b else
+        W₀ b p ((hi - lo + 1) / 2) ((D₀ lo p - lo) / 2)) fun _ => 0 := by
+    rw [← hP₁]; exact hC₀
+  have hsum : ∀ a e, s + 1 + s % 2 ≤ a → a % 2 = 1 → e ≤ L →
+      ((S₀ a e).map fun b => (G₀ b e).length).sum ≤ e + 1 - a := by
+    intro a e ha ha' he
+    rw [← List.length_flatMap, PrimeList.pages seg (s + 1 + s % 2) e hseg G₀ (fun b hb hb' => by
+      rw [hG₀]
+      exact PrimeList.page s seg A₀ D₀ hA₀ hD₀ W₀ hW₀ C₀ hC₁ b e hb' (by omega) (by omega)) S₀ hS₀ a ha ha']
+    exact (List.length_filter_le _ _).trans (by simp)
+  have hBB : ∀ a o t d, s + 1 + s % 2 ≤ a → a % 2 = 1 → a ≤ L + 1 → t ≤ a → d ≤ a →
+      B a (o, t, d) = B₀ a (o, t, d) := by
+    intro a
+    induction h : L + 1 - a using Nat.strong_induction_on generalizing a with
+    | _ m ih =>
+      intro o t d ha ha' haL ht hd
+      rw [hB, hB₀, Nat.mod_eq_of_lt (by omega : a + block < U)]
+      by_cases h1 : a ≤ L
+      · rw [ite_eq_left h1, ite_eq_left h1]
+        obtain ⟨he, hae, hpar⟩ : min (a + block - 1) L ≤ L ∧ a ≤ min (a + block - 1) L ∧
+            (min (a + block - 1) L = L ∨ (min (a + block - 1) L + 1) % 2 = 1) := by omega
+        generalize min (a + block - 1) L = e at he hae hpar ⊢
+        have hx := hsum a e ha ha' he
+        obtain ⟨hS₁, hS₂⟩ := PrimeList.pages_words seg U hseg₀ S₀ S hS₀ hS a e hae (by omega)
+        have hg : ∀ b ∈ S₀ a e, G b e = G₀ b e := fun b hb => hGG e he b (hS₂ b hb)
+        have hfl : (S₀ a e).flatMap (fun b => G b e) = (S₀ a e).flatMap fun b => G₀ b e := by
+          rw [List.flatMap_def, List.flatMap_def, List.map_congr_left hg]
+        have hle : (S₀ a e).map (fun b => (G b e).length) =
+            (S₀ a e).map fun b => (G₀ b e).length :=
+          List.map_congr_left fun b hb => by rw [hg b hb]
+        rw [hS₁, hfl, hle, Nat.mod_eq_of_lt (by omega : e + 1 < U),
+          Nat.mod_eq_of_lt (by omega : t + ((S₀ a e).map fun b => (G₀ b e).length).sum < U),
+          Nat.mod_eq_of_lt (by omega : d + (e - a + 1) < U)]
+        rcases hpar with rfl | hpar
+        · rw [hB, hB₀, ite_eq_right (by omega), ite_eq_right (by omega)]
+        · exact ih (L + 1 - (e + 1)) (by omega) (e + 1) rfl _ _ _ (by omega) hpar (by omega) (by omega)
+            (by omega)
+      · rw [ite_eq_right h1, ite_eq_right h1]
+  rw [← hmain, Nat.mod_eq_of_lt (by omega : s + 1 + s % 2 < U)]
+  split_ifs with h
+  · rfl
+  · exact hBB _ _ _ _ le_rfl (by omega) (by omega) (by omega) (by omega)
+
+/-- The `s` of the program, one more than the root of `L` rounded down, meets the conditions of
+`PrimeList.program` for every `L` from 2 on. -/
+theorem PrimeList.root_exact (L : ℕ) (hL : 2 ≤ L) :
+    2 ≤ L.sqrt + 1 ∧ L.sqrt + 1 ≤ L ∧ L < (L.sqrt + 1 + 1) * (L.sqrt + 1 + 1) := by
+  have h1 := Nat.sqrt_lt_self (by omega : 1 < L)
+  have h2 : 0 < L.sqrt := Nat.sqrt_pos.mpr (by omega)
+  have h3 := Nat.lt_succ_sqrt L
+  simp only [Nat.succ_eq_add_one] at h3
+  exact ⟨by omega, by omega, by nlinarith⟩
+
+/-- The program takes the root with decimal numbers. Let `x` be any number that is less than 1 away from the
+root of `L`, for `L` from 4 on. Then `x` rounded down, plus 1, still meets the conditions. So a root that
+comes out one too low or one too high when rounded down does no harm. -/
+theorem PrimeList.root (L : ℕ) (hL : 4 ≤ L) (x : ℝ) (hx : |x - √(L : ℝ)| < 1) :
+    2 ≤ ⌊x⌋₊ + 1 ∧ ⌊x⌋₊ + 1 ≤ L ∧ L < (⌊x⌋₊ + 1 + 1) * (⌊x⌋₊ + 1 + 1) := by
+  rw [abs_lt] at hx
+  have hL' : (4 : ℝ) ≤ L := by exact_mod_cast hL
+  have h0 : (0 : ℝ) ≤ L := by linarith
+  have hsq := Real.mul_self_sqrt h0
+  have h2 : 2 ≤ √(L : ℝ) := Real.le_sqrt_of_sq_le (by nlinarith)
+  have hx1 : 1 < x := by linarith
+  have h3 : 1 ≤ ⌊x⌋₊ := Nat.le_floor (by simpa using hx1.le)
+  have h4 : (⌊x⌋₊ : ℝ) ≤ x := Nat.floor_le (by linarith)
+  have h5 : x < ⌊x⌋₊ + 1 := Nat.lt_floor_add_one x
+  refine ⟨by omega, ?_, ?_⟩
+  · by_contra hc
+    have h6 : (L : ℝ) ≤ ⌊x⌋₊ := by exact_mod_cast (by omega : L ≤ ⌊x⌋₊)
+    nlinarith
+  · have h6 : √(L : ℝ) < ⌊x⌋₊ + 1 + 1 := by linarith
+    have h7 : (L : ℝ) < (⌊x⌋₊ + 1 + 1) * (⌊x⌋₊ + 1 + 1) := by nlinarith
+    exact_mod_cast h7
+
+/-- The decimal root is good enough. The program turns `L` into a 64-bit decimal number `c` and takes the root
+`x` of that. Each of the two steps is off by at most one part in 2^53: that is what the standard for such
+numbers promises, and here it is assumed. Then `x` is less than 1 away from the root of `L`, for every `L`
+from 1 on that fits into 64 bits. -/
+theorem PrimeList.root_rounded (L : ℕ) (h1 : 1 ≤ L) (hL : L < 2 ^ 64) (c x : ℝ)
+    (hc : |c - L| ≤ L / 2 ^ 53) (hx : |x - √c| ≤ √c / 2 ^ 53) : |x - √(L : ℝ)| < 1 := by
+  have h1' : (1 : ℝ) ≤ L := by exact_mod_cast h1
+  have hL' : (L : ℝ) < 2 ^ 64 := by exact_mod_cast hL
+  have hr : √(L : ℝ) < 2 ^ 32 := by
+    rw [Real.sqrt_lt' (by positivity)]
+    linarith [show ((2 : ℝ) ^ 32) ^ 2 = 2 ^ 64 by norm_num]
+  have hsq := Real.mul_self_sqrt (by linarith : (0 : ℝ) ≤ L)
+  have h2 : 1 ≤ √(L : ℝ) := Real.one_le_sqrt.mpr h1'
+  rw [abs_le] at hc hx
+  have hc0 : 0 ≤ c := by
+    have : (L : ℝ) / 2 ^ 53 ≤ L := div_le_self (by linarith) (by norm_num)
+    linarith
+  have hsc := Real.mul_self_sqrt hc0
+  have h3 := Real.sqrt_nonneg c
+  have hup : √c ≤ √(L : ℝ) + 1 / 4 := by
+    by_contra hcon
+    have : (√(L : ℝ) + 1 / 4) * (√(L : ℝ) + 1 / 4) < √c * √c := by nlinarith
+    have : (L : ℝ) / 2 ^ 53 ≤ √(L : ℝ) / 2 := by
+      rw [div_le_div_iff₀ (by positivity) (by positivity)]
+      nlinarith
+    nlinarith
+  have hlo : √(L : ℝ) - 1 / 4 ≤ √c := by
+    by_contra hcon
+    have : √c * √c < (√(L : ℝ) - 1 / 4) * (√(L : ℝ) - 1 / 4) := by nlinarith
+    have : (L : ℝ) / 2 ^ 53 ≤ √(L : ℝ) / 4 := by
+      rw [div_le_div_iff₀ (by positivity) (by positivity)]
+      nlinarith
+    nlinarith
+  have hs : √c / 2 ^ 53 ≤ 1 / 4 := by
+    rw [div_le_div_iff₀ (by positivity) (by positivity)]
+    linarith
+  rw [abs_lt]
+  exact ⟨by linarith, by linarith⟩
+
+/-- Both conditions of `PrimeList.root` are needed. For `L = 2` the number 2 is less than 1 away from the root,
+and gives `s = 3`, which is above 2. For `L = 9` the number 1.99 is a little more than 1 away, and gives
+`s = 2`, and 9 is not below 3 * 3. -/
+theorem PrimeList.root_needed : |(2 : ℝ) - √2| < 1 ∧ ¬ ⌊(2 : ℝ)⌋₊ + 1 ≤ 2 ∧
+    |(1.99 : ℝ) - √9| < 1.011 ∧ ¬ 9 < (⌊(1.99 : ℝ)⌋₊ + 1 + 1) * (⌊(1.99 : ℝ)⌋₊ + 1 + 1) := by
+  have h1 : 1 < √(2 : ℝ) := Real.lt_sqrt_of_sq_lt (by norm_num)
+  have h2 : √(2 : ℝ) < 2 := by
+    rw [Real.sqrt_lt' (by norm_num)]; norm_num
+  have h3 : √(9 : ℝ) = 3 := by
+    rw [show (9 : ℝ) = 3 * 3 by norm_num]; exact Real.sqrt_mul_self (by norm_num)
+  have h4 : ⌊(1.99 : ℝ)⌋₊ = 1 := by rw [Nat.floor_eq_iff (by norm_num)]; norm_num
+  have h5 : ⌊(2 : ℝ)⌋₊ = 2 := by rw [Nat.floor_eq_iff (by norm_num)]; norm_num
+  rw [h3, h4, h5, abs_lt, abs_lt]
+  refine ⟨⟨by linarith, by linarith⟩, by norm_num, ⟨by norm_num, by norm_num⟩, by norm_num⟩
+
+/-- No box outside a row is touched. In the small sieve a turn of the outer loop looks at box `i`, which is at
+most `n` when `i * i` is; the inner loop writes only where `j ≤ n`. On a page with `n` bits there are
+`(n + 7) / 8` bytes, and every bit below `n` is in one of them. -/
+theorem PrimeList.inside (n i : ℕ) :
+    (i * i ≤ n → i ≤ n) ∧ (i < n → i / 8 < (n + 7) / 8) := by
+  refine ⟨fun h => ?_, fun h => by omega⟩
+  rcases Nat.eq_zero_or_pos i with rfl | hi
+  · omega
+  · exact (Nat.le_mul_of_pos_left i hi).trans h
+
+/-- 64 bits are enough for the two sieves: for a limit `L` up to 10^18, blocks of 100,000,000 numbers and pages of
+524,288, the condition of `PrimeList.program_words` holds for `U = 2 ^ 64` and every `s` up to 10^9 + 2. The
+root of `L` rounded down, plus 1, is at most 10^9 + 1, so a root that is one too high still fits. -/
+theorem PrimeList.fits (L s : ℕ) (hL : L ≤ 10 ^ 18) (hs : s ≤ 10 ^ 9 + 2) :
+    L + 100000000 + 2 ^ 19 + (s + 2) * (s + 2) < 2 ^ 64 ∧ L.sqrt + 1 ≤ 10 ^ 9 + 1 := by
+  have h1 := Nat.mul_le_mul (Nat.add_le_add_right hs 2) (Nat.add_le_add_right hs 2)
+  have h2 : L.sqrt ≤ 10 ^ 9 := by
+    have := Nat.sqrt_le_sqrt hL
+    rwa [show 10 ^ 18 = 10 ^ 9 * 10 ^ 9 by norm_num, Nat.sqrt_eq] at this
+  refine ⟨?_, by omega⟩
+  norm_num at h1 hL ⊢
+  omega
+
+/-- The progress line of the Rust program works out `100 * d`, divided by the size of phase 2, where `d` is how
+many numbers are done. Up to 10^17 this fits into 64 bits. From 184,467,440,737,095,517 on it does not,
+and the largest size that the program takes, 10^18, goes beyond that. -/
+theorem PrimeList.percent : (∀ d ≤ 10 ^ 17, d * 100 < 2 ^ 64) ∧
+    (∀ d, 2 ^ 64 ≤ d * 100 ↔ 184467440737095517 ≤ d) ∧ 184467440737095517 < 10 ^ 18 := by
+  refine ⟨fun d hd => by omega, fun d => by omega, by norm_num⟩
+
+/-- Kulik's sheet. Row `r` and column `c` of the table hold the number `r + m * c`, with `m = 10` in the
+README's small table and `m = 300` in Kulik's. If `p` has no factor in common with `m`, the sheet of `p`, which
+is `p` columns wide, has exactly one hole in every row. -/
+theorem PrimeList.sheet (m p r : ℕ) (hp : 0 < p) (h : Nat.Coprime p m) :
+    ∃! c, c < p ∧ p ∣ r + m * c := by
+  have hinj : ∀ a b, a ≤ b → b < p → p ∣ r + m * a → p ∣ r + m * b → a = b := by
+    intro a b hab hb h1 h2
+    have h3 := Nat.dvd_sub h2 h1
+    rw [show r + m * b - (r + m * a) = m * (b - a) by rw [Nat.mul_sub]; omega] at h3
+    have h4 := h.dvd_of_dvd_mul_left h3
+    rcases Nat.eq_zero_or_pos (b - a) with h5 | h5
+    · omega
+    · have := Nat.le_of_dvd h5 h4
+      omega
+  obtain ⟨c, hc⟩ : ∃ c, p ∣ r + m * c := by
+    obtain ⟨t, -, ht⟩ := Nat.exists_mul_mod_eq_of_coprime (p - r % p) h.symm hp.ne'
+    refine ⟨t, Nat.dvd_of_mod_eq_zero ?_⟩
+    have hr := Nat.mod_lt r hp
+    rw [Nat.add_mod, ht, ← Nat.add_mod]
+    refine Nat.mod_eq_zero_of_dvd ⟨r / p + 1, ?_⟩
+    have := Nat.div_add_mod r p
+    rw [Nat.mul_succ]
+    omega
+  have hc' : p ∣ r + m * (c % p) := by
+    have h1 : r + m * c = r + m * (c % p) + p * (m * (c / p)) := by
+      conv_lhs => rw [← Nat.mod_add_div c p]
+      ring
+    rw [h1] at hc
+    exact (Nat.dvd_add_left (Dvd.intro _ rfl)).mp hc
+  have hlt := Nat.mod_lt c hp
+  refine ⟨c % p, ⟨hlt, hc'⟩, ?_⟩
+  rintro d ⟨hd, hd'⟩
+  rcases Nat.le_total d (c % p) with h1 | h1
+  · exact hinj d _ h1 hlt hd' hc'
+  · exact (hinj _ d h1 hd hc' hd').symm
+
+/-- Sliding the sheet: `p` columns to the right the holes are over multiples of `p` again, and over nothing
+else. This is why the holes never miss. -/
+theorem PrimeList.slide (m p r c : ℕ) : p ∣ r + m * (c + p) ↔ p ∣ r + m * c := by
+  rw [Nat.mul_add, ← Nat.add_assoc]
+  exact Nat.dvd_add_left (Dvd.intro_left m rfl)
+
+/-- A `p` that shares a factor with `m` has no such sheet: with steps of 10, 5 has no hole
+in row 1. -/
+theorem PrimeList.sheet_five : ¬ ∃ c, 5 ∣ 1 + 10 * c := by
+  rintro ⟨c, hc⟩
+  omega
+
+/-- The sheet of 7 in the README: its holes are at 21, 63, 7 and 49, and after the slide at 91, 133, 77 and
+119. Of 300 numbers in a row, 80 are left when 2, 3 and 5 are taken out, and a page of 77 columns held
+23,100 numbers. -/
+theorem PrimeList.sheet_examples :
+    (∀ r ∈ [(1, 2), (3, 6), (7, 0), (9, 4)], 7 ∣ r.1 + 10 * r.2) ∧
+    [(1, 2), (3, 6), (7, 0), (9, 4)].map (fun r => r.1 + 10 * (r.2 + 7)) = [91, 133, 77, 119] ∧
+    ((List.range 300).filter fun n => n % 2 ≠ 0 ∧ n % 3 ≠ 0 ∧ n % 5 ≠ 0).length = 80 ∧
+    300 * 77 = 23100 := by
+  decide +kernel
+
+/-- The README's first question: 221 is 13 * 17, so 13 is the first prime that divides it, and with 17 one
+could have stopped. -/
+theorem PrimeList.two_two_one :
+    221 = 13 * 17 ∧ (∀ p ∈ [2, 3, 5, 7, 11], ¬ p ∣ 221) ∧ 221 < 17 * 17 := by
+  decide
+
+/-- The primes up to 100. By `PrimeList.program` this is what a run with the limit 100 writes. -/
+theorem PrimeList.hundred : ((List.range 101).filter fun m => Nat.Prime m) =
+    [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
+      97] := by
+  decide +kernel
+
+/-- 999,983 is the last prime below a million. -/
+theorem PrimeList.last_below_million :
+    Nat.Prime 999983 ∧ ∀ m, 999983 < m → m ≤ 1000000 → ¬ Nat.Prime m := by
+  refine ⟨by norm_num, fun m h1 h2 => ?_⟩
+  interval_cases m <;> norm_num
+
+private theorem aux_small_prime (n : ℕ) (hn : n < 10201) :
+    n.Prime ↔ (2 ≤ n ∧ ∀ q ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+      67, 71, 73, 79, 83, 89, 97], n % q = 0 → n = q) := by
+  constructor
+  · intro h
+    refine ⟨h.two_le, fun q hq hd => ?_⟩
+    have hq2 : q ≠ 1 := by rintro rfl; revert hq; decide
+    exact ((h.eq_one_or_self_of_dvd q (Nat.dvd_of_mod_eq_zero hd)).resolve_left hq2).symm
+  · rintro ⟨h2, h⟩
+    by_contra hnp
+    have h3 := Nat.minFac_sq_le_self (by omega) hnp
+    have hp := Nat.minFac_prime (show n ≠ 1 by omega)
+    have h4 : n.minFac < 101 := by nlinarith
+    have h5 : n.minFac ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+      67, 71, 73, 79, 83, 89, 97] := by
+      revert hp
+      generalize n.minFac = m at h4
+      revert m
+      decide
+    exact hnp (h _ h5 (Nat.mod_eq_zero_of_dvd (Nat.minFac_dvd n)) ▸ hp)
+
+private theorem aux_count (a k c d : ℕ) (hk : a + k ≤ 10201) (hc : Nat.count Nat.Prime a = c)
+    (h : ((List.range' a k).countP fun n => decide (2 ≤ n) && [2, 3, 5, 7, 11, 13, 17, 19, 23, 29,
+      31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].all fun q =>
+        n % q != 0 || n == q) = d) : Nat.count Nat.Prime (a + k) = c + d := by
+  subst hc h
+  induction k with
+  | zero => simp
+  | succ k ih =>
+    rw [← Nat.add_assoc, Nat.count_succ, ih (by omega), List.range'_concat, List.countP_append,
+      Nat.add_assoc]
+    congr 2
+    rw [List.countP_singleton]
+    refine if_congr ?_ rfl rfl
+    rw [one_mul, aux_small_prime _ (by omega)]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, Bool.or_eq_true,
+      bne_iff_ne, beq_iff_eq, imp_iff_not_or, ne_eq]
+
+/-- The first counts of the README: 4 primes up to 10, 25 up to 100, 168 up to 1,000 and 1,229 up to
+10,000. -/
+theorem PrimeList.counts :
+    ∀ p ∈ [(10, 4), (100, 25), (1000, 168), (10000, 1229)], Nat.primeCounting p.1 = p.2 := by
+  have h1 := aux_count 0 11 0 4 (by norm_num) rfl (by decide +kernel)
+  have h2 := aux_count 11 90 4 21 (by norm_num) h1 (by decide +kernel)
+  have h3 := aux_count 101 900 25 143 (by norm_num) h2 (by decide +kernel)
+  have h4 := aux_count 1001 9000 168 1061 (by norm_num) h3 (by decide +kernel)
+  simp only [List.forall_mem_cons]
+  exact ⟨h1, h2, h3, h4, by simp⟩
+
+end

@@ -1,0 +1,73 @@
+  wrong variant 'sieve one turn short': wrong for 1512 of 2065 inputs
+  wrong variant 'first page two too late': wrong for 1498 of 2065 inputs
+  wrong variant 'first page at s + 1': wrong for 1050 of 2065 inputs
+  wrong variant 'one page too few': wrong for 1006 of 2065 inputs
+  wrong variant 'no carry': wrong for 1390 of 2065 inputs
+  wrong variant 'no limit test': wrong for 87 of 2065 inputs
+  wrong variant 'one mark too few': wrong for 1233 of 2065 inputs
+  wrong variant 'even start': wrong for 2038 of 2065 inputs
+  wrong variant 'next multiple': wrong for 1542 of 2065 inputs
+  wrong variant 'wrong bit': wrong for 1112 of 2065 inputs
+  Rust with `while i * i < n` for `while i * i <= n`: wrong for 168 of 3500 runs
+  Rust with `s += 2 * p;` for `s += p;`: wrong for 2130 of 3500 runs
+  Rust with `&& w[1] <= limit` for `&& w[1] < limit`: wrong for 114 of 3500 runs
+  Rust with `&& fp <= limit` for `&& fp < limit`: wrong for 54 of 3500 runs
+  Rust with `sqrt_limit + 3 + (sqrt_limit & 1)` for `sqrt_limit + 1 + (sqrt_limit & 1)`: wrong for 1666 of 3500 runs
+  Rust with `fp == lp + 4` for `fp == lp + 2`: wrong for 3442 of 3500 runs
+  small_sieve: 600 cases
+  sieve_short: 1 cases
+  page: 34440 cases
+  page_even: 1 cases
+  page_low: 1 cases
+  page_short: 1 cases
+  program: 17325 cases
+  early: 498 cases
+  root_fits: 1485 cases
+  short_root: 1 cases
+  unfinished: 1 cases
+  long_root: 1 cases
+  odd_page: 1 cases
+  wrong variants caught: 10 cases
+  python is_prime: 1499 cases
+  trial_limits: 1 cases
+  python ways: 1198 cases
+  python sieve_and_scan: 1198 cases
+  counts: 4 cases
+  sums: 2 cases
+  shape: 125 cases
+  small_factor: 5085 cases
+  sieve_marks: 116546 cases
+  multiples: 1150 cases
+  read_bit: 2048 cases
+  byte_fits: 2048 cases
+  set_bit, set_bits: 96000 cases
+  marks: 96000 cases
+  strides: 3840 cases
+  places: 3840 cases
+  first_multiple: 800 cases
+  odd_multiples: 48000 cases
+  page_turn: 2400 cases
+  odd_list: 1160 cases
+  page_bits: 1160 cases
+  scan, windows, join: 4000 cases
+  joined pairs found: 238 cases
+  neighbours: 3200 cases
+  all_pages: 216 cases
+  small_prime: 10201 cases
+  prime_shape: 1252 cases
+  three_in_a_row: 1252 cases
+  small_list: 680 cases
+  hundred: 1 cases
+  shape_needs, shape_only: 1 cases
+  page_border: 1 cases
+  nicely: 1 cases
+  floating-point root: 45 cases
+  words: 45 cases
+  root_close: 105000 cases
+  rust small_sieve: 200 cases
+  rust sieve_segment: 12375 cases
+  rust find_twin_primes_sized: 3500 cases
+  rust large counts: 5 cases
+  rust source to change: 6 cases
+  wrong Rust programs caught: 6 cases
+all checks passed

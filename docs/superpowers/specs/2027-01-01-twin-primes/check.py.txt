@@ -1,0 +1,424 @@
+"""Checks the statements of skeleton.lean against the real programs of the math repo.
+
+Reads twin-primes/twin-primes-rs/src/lib.rs and the small Python programs from a checkout of the math repo
+with `git show` at the commit below, compiles the Rust library in a temporary directory, and compares.
+Run: python3 check.py.txt <math checkout> [<rustc>]
+"""
+import ast
+import functools
+import itertools
+import math
+import random
+import subprocess
+import sys
+import tempfile
+import types
+from fractions import Fraction
+from pathlib import Path
+
+if len(sys.argv) not in (2, 3):
+    sys.exit(__doc__)
+REPO = sys.argv[1]
+RUSTC = sys.argv[2] if len(sys.argv) == 3 else "rustc"
+COMMIT = "e51070c3"
+RS = "twin-primes/twin-primes-rs/src/lib.rs"
+PY = "docs/superpowers/evidence/readme-ways/twin_primes.py"
+N = {}  # cases per kind
+
+
+def show(path):
+    return subprocess.run(["git", "-C", REPO, "show", f"{COMMIT}:{path}"], check=True, capture_output=True, text=True).stdout
+
+
+def case(kind, ok, what):
+    N[kind] = N.get(kind, 0) + 1
+    if not ok:
+        sys.exit(f"FAIL {kind}: {what}")
+
+
+@functools.cache
+def prime(n):
+    return n >= 2 and all(n % d for d in range(2, math.isqrt(n) + 1))
+
+
+def primes(a, b):
+    return [p for p in range(a, b) if prime(p)]
+
+
+def pairs(L):
+    return [(p, p + 2) for p in range(L) if prime(p) and prime(p + 2) and p + 2 < L]
+
+
+# The hypotheses of the headlines, written as they stand in skeleton.lean. `v` names a wrong variant.
+
+
+def marks(s, K, v=""):
+    c = {n: n < 2 for n in range(s + 1)}
+    for j in range(K):
+        i = j + 2
+        if i * i <= s and not c[i]:
+            for t in range((s - i * i) // i + 1):
+                c[i * i + t * i] = True
+    return c
+
+
+def turns(s):
+    K = 0
+    while not s < (K + 2) * (K + 2):
+        K += 1
+    return K
+
+
+def small_sieve(s, K):
+    c = marks(s, K)
+    return [n for n in range(2, 2 + max(s - 1, 0)) if not c[n]]
+
+
+def page(lo, L, seg, P, v=""):
+    hi = min(lo + seg, L + 1)
+    n = (max(hi - lo, 0) + 1) // 2
+    if v == "one mark too few":
+        n = max(n - 1, 0)
+    B = {}
+    for p in P:
+        if p == 2:
+            continue
+        f = lo if lo % p == 0 else lo + (p - lo % p)
+        g = f + p if f % 2 == 0 and v != "even start" else f
+        if v == "next multiple" and g == lo:
+            g += 2 * p
+        if hi <= g:
+            continue
+        a = (g - lo) // 2
+        for t in range((n - a + p - 1) // p):
+            i = a + t * p
+            bit = i % 8 if v != "wrong bit" else i % 7
+            B[i // 8] = B.get(i // 8, 0) | 1 << bit
+    return [lo + i * 2 for i in range(n) if B.get(i // 8, 0) & 1 << (i % 8) == 0]
+
+
+def program(L, s, seg, v=""):
+    K = turns(s)
+    if v == "sieve one turn short":
+        K = max(K - 1, 0)
+    P = small_sieve(s, K)
+    a0 = s + 1 + s % 2
+    if v == "first page two too late":
+        a0 += 2
+    if v == "first page at s + 1":
+        a0 = s + 1
+    W = [w for w in zip(P, P[1:]) if w[1] - w[0] == 2]
+    count = len(W)
+    last = P[-1] if P else None
+    j = 0
+    while a0 + j * seg <= L:
+        if v == "one page too few" and a0 + (j + 1) * seg > L:
+            break
+        G = page(a0 + j * seg, L, seg, P, v)
+        if last is not None and G and G[0] == last + 2 and G[0] < L and v != "no carry":
+            W.append((last, G[0]))
+            count += 1
+        for w in zip(G, G[1:]):
+            if w[1] - w[0] == 2 and (w[1] < L or v == "no limit test"):
+                W.append(w)
+                count += 1
+        last = G[-1] if G else last
+        j += 1
+    return W, count
+
+
+SEGS = (2, 4, 6, 16, 34, 100, 1 << 19)
+
+
+def check_sieve():
+    for s in range(200):
+        for K in range(turns(s), turns(s) + 3):
+            case("small_sieve", small_sieve(s, K) == primes(0, s + 1), (s, K))
+    case("sieve_short", small_sieve(4, 0) == [2, 3, 4], "")
+
+
+def check_page():
+    for s in range(0, 20):
+        for L in range((s + 1) ** 2):
+            for lo in {s + 1 + s % 2, s + 3 + s % 2, s + 9 + s % 2}:
+                for seg in (2, 7, 16, 1 << 19):
+                    hi = min(lo + seg, L + 1)
+                    case("page", page(lo, L, seg, primes(0, s + 1)) == primes(lo, max(hi, lo)), (s, L, lo, seg))
+    case("page_even", page(4, 8, 1 << 19, [2]) == [4, 6, 8], "")
+    case("page_low", page(3, 8, 1 << 19, [2, 3]) == [5, 7], "")
+    case("page_short", page(3, 10, 1 << 19, [2]) == [3, 5, 7, 9], "")
+
+
+def check_program():
+    for L in range(2, 500):
+        r = math.isqrt(L)
+        for s in {r, r + 1, r + 2, 2 * r, L - 1}:
+            if s < L < (s + 1) ** 2:
+                for seg in SEGS:
+                    W, count = program(L, s, seg)
+                    case("program", W == pairs(L) and count == len(W), (L, s, seg))
+        for r2 in (r - 1, r, r + 1):
+            if L >= 5:
+                case("root_fits", r2 + 1 < L < (r2 + 2) ** 2, (L, r2))
+        case("early", bool(pairs(L)) == (L >= 6), L)
+    case("short_root", program(10, 2, 1 << 19)[0] == [(3, 5), (5, 7), (7, 9)], "")
+    small = primes(0, 12)
+    case("unfinished", [w for w in zip(small, small[1:]) if w[1] - w[0] == 2] == [(3, 5), (5, 7)], "")
+    case("long_root", program(12, 13, 1 << 19)[0] == [(3, 5), (5, 7), (11, 13)], "")
+    case("odd_page", program(8, 3, 1)[0] == [(3, 5)], "")
+
+
+def check_wrong():
+    for v in ("sieve one turn short", "first page two too late", "first page at s + 1", "one page too few",
+              "no carry", "no limit test", "one mark too few", "even start", "next multiple", "wrong bit"):
+        bad = sum(program(L, math.isqrt(L) + 1, seg, v)[0] != pairs(L) for L in range(5, 300) for seg in SEGS)
+        case("wrong variants caught", bad > 0, v)
+        print(f"  wrong variant '{v}': wrong for {bad} of {295 * len(SEGS)} inputs")
+
+
+def check_python():
+    m = types.ModuleType("ways")
+    m.__file__ = "/a/b/c/d/e/twin_primes.py"
+    sys.modules["ways"] = m
+    exec(compile(show(PY), PY, "exec"), m.__dict__)
+
+    def t(n):
+        return all(n % d != 0 for d in [3 + 2 * i for i in range((math.isqrt(n) - 1) // 2)])
+
+    for n in range(3, 3000, 2):
+        case("python is_prime", m.is_prime(n) == t(n) == prime(n), n)
+    case("trial_limits", t(1) and t(4), "")
+    for L in range(2, 1200):
+        want = [p for p, _ in pairs(L)]
+        odd = [p for p in range(3, 3 + 2 * (max(L - 4, 0) // 2), 2) if t(p) and t(p + 2)]
+        six = ([3] if 5 < L else []) + [p for p in range(5, 5 + 6 * (max(L - 2, 0) // 6), 6) if t(p) and t(p + 2)]
+        case("python ways", list(m.every_odd(L)) == odd == want and list(m.six_k(L)) == six == want, L)
+        c = marks(L - 1, turns(L - 1))
+        scan = [p for p in range(3, 3 + 2 * (max(L - 4, 0) // 2), 2) if not c[p] and not c[p + 2]]
+        case("python sieve_and_scan", list(m.sieve_and_scan(L)) == scan == want, L)
+    for L, n in ((10, 2), (100, 8), (1000, 35), (10000, 205)):
+        case("counts", len(pairs(L)) == n, L)
+    for L, x in ((1000, 1518032), (10000, 1616894)):
+        total = sum(Fraction(1, p) + Fraction(1, q) for p, q in pairs(L))
+        case("sums", abs(total * 10**6 - x) < Fraction(1, 2), L)
+    for p in range(2, 5000):
+        if prime(p) and prime(p + 2) and p != 3:
+            case("shape", (p + 1) % 6 == 0, p)
+
+
+def check_steps():
+    rnd = random.Random(1)
+    for n in range(2, 2000):
+        for s in (math.isqrt(n), math.isqrt(n) + 1, n):
+            if not prime(n):
+                case("small_factor", any(prime(p) and p * p <= n and n % p == 0 for p in range(2, s + 1)), (n, s))
+    for s in range(150):
+        for j in range(turns(s) + 2):
+            c = marks(s, j)
+            for n in range(s + 1):
+                want = n < 2 or any(prime(p) and p * p <= n and n % p == 0 for p in range(2, j + 2))
+                case("sieve_marks", c[n] == want, (s, j, n))
+        for i in range(1, math.isqrt(s) + 1):
+            got = [i * i + t * i for t in range((s - i * i) // i + 1)]
+            case("multiples", got == [m for m in range(i * i, s + 1) if m % i == 0], (s, i))
+    for x in range(256):
+        for k in range(8):
+            case("read_bit", (x & 1 << k == 0) == (x // 2**k % 2 == 0), (x, k))
+            case("byte_fits", x | 1 << k < 256, (x, k))
+    for _ in range(3000):
+        b = [rnd.randrange(256) for _ in range(4)]
+        l = [rnd.randrange(32) for _ in range(rnd.randrange(6))]
+        new, marked = list(b), [False] * 32
+        for i in l:
+            new[i // 8] |= 1 << i % 8
+            marked[i] = True
+        for m in range(32):
+            clear = b[m // 8] & 1 << m % 8 == 0
+            case("set_bit, set_bits", (new[m // 8] & 1 << m % 8 == 0) == (m not in l and clear), (b, l, m))
+            case("marks", marked[m] == (m in l), (l, m))
+    for a, n, p in itertools.product(range(12), range(40), range(1, 9)):
+        got = [a + t * p for t in range((max(n - a, 0) + p - 1) // p)]
+        case("strides", got == [i for i in range(a, n) if (i - a) % p == 0], (a, n, p))
+        case("places", all(i // 8 < (n + 7) // 8 for i in got), (a, n, p))
+    for lo, p in itertools.product(range(1, 80, 2), range(1, 40, 2)):
+        f = lo if lo % p == 0 else lo + (p - lo % p)
+        g = f + p if f % 2 == 0 else f
+        case("first_multiple", lo <= g < lo + 2 * p and g % 2 == 1 and g % p == 0, (lo, p))
+        for i in range(60):
+            e = (g - lo) // 2
+            case("odd_multiples", ((lo + i * 2) % p == 0) == (e <= i and (i - e) % p == 0), (lo, p, i))
+        for n in (1, 7, 30):
+            hi = lo + 2 * n - 1
+            on = [] if hi <= g else [(g - lo) // 2 + t * p for t in range((n - (g - lo) // 2 + p - 1) // p)]
+            case("page_turn", on == [i for i in range(n) if (lo + i * 2) % p == 0], (lo, p, n))
+    for lo, m in itertools.product(range(3, 60, 2), range(40)):
+        odd = [lo + i * 2 for i in range((m + 1) // 2)]
+        case("odd_list", [q for q in odd if prime(q)] == primes(lo, lo + m), (lo, m))
+        got = [x for x in odd if all(x % p for p in (3, 5, 9))]
+        case("page_bits", page(lo, lo + m - 1, lo + m, [2, 3, 5, 9]) == got, (lo, m))
+    for _ in range(4000):
+        L = rnd.randrange(30, 60)
+        lists = [[rnd.randrange(30) for _ in range(rnd.randrange(4))]]
+        lists += [[rnd.randrange(60) for _ in range(rnd.randrange(4))] for _ in range(rnd.randrange(5))]
+        W = [w for w in zip(lists[0], lists[0][1:]) if w[1] - w[0] == 2]
+        last = lists[0][-1] if lists[0] else None
+        for G in lists[1:]:
+            if last is not None and G and G[0] == last + 2 and G[0] < L:
+                W.append((last, G[0]))
+            W += [w for w in zip(G, G[1:]) if w[1] - w[0] == 2 and w[1] < L]
+            last = G[-1] if G else last
+        A = [x for l in lists for x in l]
+        want = [w for w in zip(A, A[1:]) if w[1] == w[0] + 2 and w[1] < L]
+        case("scan, windows, join", W == want and last == (A[-1] if A else None), (L, lists))
+        N["joined pairs found"] = N.get("joined pairs found", 0) + len(W)
+    for L, u, m in itertools.product((5, 20, 31, 50), range(20), range(40)):
+        l = primes(u, u + m)
+        want = [(p, p + 2) for p in range(u, u + m) if prime(p) and prime(p + 2) and p + 2 < min(L, u + m)]
+        case("neighbours", [w for w in zip(l, l[1:]) if w[1] == w[0] + 2 and w[1] < L] == want, (L, u, m))
+    for L, a0, seg, j in itertools.product((10, 47, 90), (1, 5, 12, 99), (1, 4, 30), range(6)):
+        got = [q for i in range(j) for q in primes(a0 + i * seg, min(a0 + i * seg + seg, L + 1))]
+        case("all_pages", got == primes(a0, min(a0 + j * seg, L + 1)), (L, a0, seg, j))
+    for n in range(10201):
+        few = n >= 2 and all(n % q != 0 or n == q for q in primes(0, 98))
+        case("small_prime", few == prime(n), n)
+        if prime(n):
+            case("prime_shape", n <= 3 or n % 6 in (1, 5), n)
+            case("three_in_a_row", (prime(n + 2) and prime(n + 4)) == (n == 3), n)
+    for L in range(6, 10202, 15):
+        want = [p for p, _ in pairs(L)]
+        got = [3] + [p for p in range(5, 5 + 6 * ((L - 2) // 6), 6) if prime(p) and prime(p + 2)]
+        case("small_list", got == want, L)
+    case("hundred", [p for p, _ in pairs(100)] == [3, 5, 11, 17, 29, 41, 59, 71], "")
+    case("shape_needs, shape_only", prime(23) and not prime(25) and not prime(9) and prime(11) and prime(7), "")
+    one, two = primes(3, 31), primes(31, 59)
+    inside = list(zip(one, one[1:])) + list(zip(two, two[1:]))
+    case("page_border", (29, 31) not in inside and (one[-1], two[0]) == (29, 31), "")
+    x = 824633702441
+    case("nicely", prime(x) and prime(x + 2) and 10**24 // x == 1212659629408, "")
+    for k in range(1, 16):
+        for L in (10**k, 10**k - 1, 9 * 10 ** (k - 1)):
+            s = math.isqrt(L) + 1
+            r = int(math.sqrt(L))  # a 64-bit floating-point root, as in Rust
+            case("floating-point root", r == math.isqrt(L), L)
+            case("words", max((s + 1) ** 2, L + 2**19, L + 2 * s, L + 2**19 + 2) < 2**64 and L < 2**53, L)
+    for L in range(5000):
+        for d in range(-10, 11):
+            x = math.sqrt(L) + d / 10 * 0.999999
+            case("root_close", abs(max(math.floor(x), 0) - math.isqrt(L)) <= 1, (L, d))
+
+
+DRIVER = """
+#[allow(dead_code)]
+#[path = "lib.rs"]
+mod lib_rs;
+use lib_rs::*;
+fn main() {
+    for s in 0..200u64 { println!("S {} {:?}", s, small_sieve(s)); }
+    for s in 1..16u64 {
+        let p = small_sieve(s);
+        for l in s..(s + 1) * (s + 1) {
+            for lo in [segment_start(s), segment_start(s) + 2, segment_start(s) + 8] {
+                for seg in [2u64, 16, SEG_SIZE] {
+                    println!("P {} {} {} {} {:?}", s, l, lo, seg, sieve_segment(lo, l, &p, seg));
+                }
+            }
+        }
+    }
+    for l in 0..500u64 {
+        for seg in [2u64, 4, 6, 16, 34, 100, SEG_SIZE] {
+            let mut out = Vec::new();
+            let n = find_twin_primes_sized(l, &mut out, seg).unwrap();
+            println!("F {} {} {} {}", l, seg, n, String::from_utf8(out).unwrap().replace('\\n', ";"));
+        }
+    }
+    for l in [1000u64, 10000, 100000, 1000000, 3000000] {
+        let mut out = Vec::new();
+        println!("N {} {} ", l, find_twin_primes(l, &mut out).unwrap());
+    }
+}
+"""
+
+
+def run_rust(out, source):
+    (out / "lib.rs").write_text(source)
+    (out / "driver.rs").write_text(DRIVER)
+    cmd = [RUSTC, "--edition", "2024", "-O", "-C", "debug-assertions=on", "-C", "overflow-checks=on"]
+    try:
+        subprocess.run([*cmd, "-o", str(out / "driver"), str(out / "driver.rs")], check=True, capture_output=True)
+    except FileNotFoundError:
+        sys.exit("rustc not found: the Rust program was not compared")
+    return subprocess.run([str(out / "driver")], check=True, capture_output=True, text=True).stdout.splitlines()
+
+
+def check_rust(out):
+    for line in run_rust(out, show(RS)):
+        k, rest = line[0], line[2:]
+        if k == "S":
+            s, got = rest.split(" ", 1)
+            case("rust small_sieve", ast.literal_eval(got) == small_sieve(int(s), turns(int(s))), s)
+        elif k == "P":
+            s, L, lo, seg, got = rest.split(" ", 4)
+            s, L, lo, seg = map(int, (s, L, lo, seg))
+            case("rust sieve_segment", ast.literal_eval(got) == page(lo, L, seg, primes(0, s + 1)), rest)
+        elif k == "F":
+            L, seg, n, got = rest.split(" ", 3)
+            L, seg = int(L), int(seg)
+            W, count = program(L, math.isqrt(L) + 1, seg) if L >= 5 else ([], 0)
+            same = got == "".join(f"{p} | {q};" for p, q in W) and int(n) == count
+            case("rust find_twin_primes_sized", same, (L, seg))
+        else:
+            L, n = map(int, rest.split())
+            known = {1000: 35, 10000: 205, 100000: 1224, 1000000: 8169}
+            case("rust large counts", n == known.get(L, n) == program(L, math.isqrt(L) + 1, 1 << 19)[1], L)
+
+
+# Changes to the real Rust source. After each of them the list must be wrong for some limit.
+MUTANTS = (
+    ("while i * i <= n", "while i * i < n"),
+    ("s += p;", "s += 2 * p;"),
+    ("&& w[1] < limit", "&& w[1] <= limit"),
+    ("&& fp < limit", "&& fp <= limit"),
+    ("sqrt_limit + 1 + (sqrt_limit & 1)", "sqrt_limit + 3 + (sqrt_limit & 1)"),
+    ("fp == lp + 2", "fp == lp + 4"),
+)
+
+
+def check_mutants(out):
+    source = show(RS)
+    for old, new in MUTANTS:
+        case("rust source to change", source.count(old) == 1, old)
+        wrong = 0
+        for line in run_rust(out, source.replace(old, new)):
+            if line[0] == "F":
+                L, _, _, got = line[2:].split(" ", 3)
+                wrong += got != "".join(f"{p} | {q};" for p, q in pairs(int(L)))
+        case("wrong Rust programs caught", wrong > 0, old)
+        print(f"  Rust with `{new}` for `{old}`: wrong for {wrong} of 3500 runs")
+
+
+LEAST = {"small_sieve": 600, "page": 20000, "program": 7000, "wrong variants caught": 10, "python ways": 1198,
+         "python sieve_and_scan": 1198, "python is_prime": 1400, "rust small_sieve": 200,
+         "rust sieve_segment": 9000, "rust find_twin_primes_sized": 3500, "rust large counts": 5, "shape": 100,
+         "small_factor": 4000, "sieve_marks": 50000, "multiples": 1000, "read_bit": 2048, "byte_fits": 2048,
+         "set_bit, set_bits": 96000, "marks": 96000, "strides": 3840, "places": 3840, "first_multiple": 800,
+         "odd_multiples": 48000, "page_turn": 2400, "odd_list": 1160, "page_bits": 1160,
+         "scan, windows, join": 4000, "joined pairs found": 100, "neighbours": 3200, "all_pages": 216,
+         "small_prime": 10201, "prime_shape": 1252, "three_in_a_row": 1252, "small_list": 680,
+         "root_close": 105000, "floating-point root": 45, "words": 45, "root_fits": 1485, "early": 498,
+         "counts": 4, "sums": 2, "wrong Rust programs caught": 6}
+
+check_sieve()
+check_page()
+check_program()
+check_wrong()
+check_python()
+check_steps()
+with tempfile.TemporaryDirectory() as tmp:
+    check_rust(Path(tmp))
+    check_mutants(Path(tmp))
+for kind, n in N.items():
+    print(f"  {kind}: {n} cases")
+for kind, n in LEAST.items():
+    if N.get(kind, 0) < n:
+        sys.exit(f"FAIL: only {N.get(kind, 0)} cases of '{kind}', at least {n} expected")
+print("all checks passed")

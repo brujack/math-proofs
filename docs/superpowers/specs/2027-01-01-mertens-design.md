@@ -165,7 +165,7 @@ These conditions have no theorem of their own:
 
 - `hlh` in the two walks, that `lo` is at most `hi`. Without it there is no place from `lo` to `hi`, and both theorems say that the record is one.
 - `hw` in `Mertens.walk_pieces`. It follows from `hT`, because a piece of no length has no highest total. It is written out so that a reader sees it.
-- `hux`, `hw` and `hr` in `Mertens.pieces`. A counterexample to the whole theorem would repeat its thirty lines with numbers put in. With `u` = x there is no `i` and nothing is added, as in `Mertens.fast_all_sieved`. For the other two the side theorems show where the argument breaks: `Mertens.each_once_zero` (pieces of no length hold no number) and `Mertens.two_loops_beyond` (a split above the last `i` takes an `i` that nobody asked for).
+- `hux`, `hw` and `hr` in `Mertens.pieces`. A counterexample to the whole theorem would repeat its thirty lines with numbers put in. All three are needed: the formulas give -2 for M(6) = -1 when `r j` is one above the last `i` (u = 3, w = 1), 1 for M(2) = 0 with pieces of no length (u = 1), and 0 for M(1) = 1 with u = x = 1. These are calculations, not theorems. With `u` = x there is no `i` and nothing is added, as in `Mertens.fast_all_sieved`. For the other two the side theorems show where the argument breaks: `Mertens.each_once_zero` (pieces of no length hold no number) and `Mertens.two_loops_beyond` (a split above the last `i` takes an `i` that nobody asked for).
 
 The side theorems have counterexamples where a condition says something about the programs: `Mertens.icbrt_far`, `Mertens.sieve_limit_one`, `Mertens.compare_zero`, `Mertens.skip_below`, `Mertens.skip_earlier` and `Mertens.two_loops_one`. The remaining side theorems are steps, and some of their conditions, mostly that a number is at least 1, have none.
 
@@ -236,10 +236,10 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R6.** `[PR1]` The library `Mertens` proves `Mertens.sieve_exists`, `Mertens.walk_exists`, `Mertens.first_ten`, `Mertens.short_lines_for_forty`, `Mertens.forty`, `Mertens.hundred` and `Mertens.first_row`, which show that runs exist and give values of the README, with the statements they have in `docs/superpowers/specs/2027-01-01-mertens/skeleton.lean.txt`.
 - **R7.** `[PR1]` The library `Mertens` proves the steps `Mertens.divisor_sum`, `Mertens.unique`, `Mertens.swap`, `Mertens.cancel`, `Mertens.same_quotient`, `Mertens.root_split`, `Mertens.one_piece`, `Mertens.small_terms`, `Mertens.large_terms`, `Mertens.cut`, `Mertens.table_enough`, `Mertens.score`, `Mertens.as_product`, `Mertens.unmarked`, `Mertens.marks`, `Mertens.marks_prime`, `Mertens.sieve_step`, `Mertens.one_large`, `Mertens.fits`, `Mertens.icbrt`, `Mertens.icbrt_bits`, `Mertens.sieve_limit`, `Mertens.compare`, `Mertens.skip`, `Mertens.top_of_piece`, `Mertens.scan`, `Mertens.place`, `Mertens.weights`, `Mertens.pairs_of_piece`, `Mertens.two_loops`, `Mertens.tasks`, `Mertens.each_once` and `Mertens.before` with the statements they have in `docs/superpowers/specs/2027-01-01-mertens/skeleton.lean.txt`.
 - **R8.** `[PR1]` The library `Mertens` proves `Mertens.walk_lowest` and `Mertens.python`, which carry the Python walk over to the lowest ratio and put the parts of Python's `mertens` together, with the statements they have in `docs/superpowers/specs/2027-01-01-mertens/skeleton.lean.txt`.
-- **R9.** `[PR1]` `mertens/README.md` follows the project README standard, links the `math` repo's `mertens` project, names Odlyzko and te Riele for the disproof of the Mertens conjecture, says that the size of M(x), the floating-point cube root, overflow but for the products of the Rust sieve, the threads, the Rust list of primes, large values and the program code are not covered, says that Mathlib has none of the seven and that `ArithmeticFunction.sum_Ioc_mul_eq_sum_sum` comes close to the first and is allowed, says which conditions of the headlines have no counterexample of their own, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R9.** `[PR1]` `mertens/README.md` follows the project README standard, links the `math` repo's `mertens` project, names Odlyzko and te Riele for the disproof of the Mertens conjecture, says that the size of M(x), the floating-point cube root, overflow but for the products of the Rust sieve, the threads, the Rust list of primes, large values and the program code are not covered, says that Mathlib has none of the seven and that `ArithmeticFunction.sum_Ioc_mul_eq_sum_sum` comes close to the first and is allowed, says which conditions of the headlines have no counterexample of their own and gives the three wrong sums of section 5 for those of `Mertens.pieces`, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R10.** `[PR1]` `mertens/CLAUDE.md` says how a proof body gets into the project.
 - **R11.** `[PR1]` The root README's `## Proofs` table lists `mertens`, `.github/workflows/mertens.yml` is the renderer's output, and `tests/test_check_project_readmes.py` expects 7 projects.
-- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-mertens/` holds for every `prove` run on `mertens` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements.
+- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-mertens/` holds for every `prove` run on `mertens` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements. The directory also holds `check.py.txt` with its output, and, as `.txt` files, the changes to the real Rust files `fast.rs`, `sieve.rs` and `walk.rs`, the scripts that compare them with the formulas, the commands, and their output.
 - **R13.** `[PR1]` `mertens/Mertens/Basic.lean` and `mertens/challenge/MertensChallenge.lean` import modules under `Mathlib.` only and by name, never `Mathlib`, `Mathlib.Tactic` or anything of `Archive`, and a command in `docs/superpowers/specs/2027-01-01-mertens/` shows it and that the challenge's seven entries equal those of `skeleton.lean.txt`.
 - **R14.** `[PR1]` The table in `docs/superpowers/plans/2026-12-31-better-proofs-roadmap.md` has a row for `mertens`.
 - **R15.** `[PR2]` `audits/mertens/` holds the audit inputs of the family `mertens` and its `site.json`, which says who wrote the proofs and says that the disproof of the Mertens conjecture is not part of them, and the root README's `## Audits` table lists it.
@@ -276,3 +276,18 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `ab55add8979ef3185f94658798dfe19cd4d00827`)
+
+Report: [round1.md](2027-01-01-mertens-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | R12 asks for the check script, the changes to the Rust files, the comparison scripts and their output | unjudged | |
+| F1.2 | Fixed | section 5 and R9 have the three wrong sums, calculated again by the author | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

@@ -1,0 +1,77 @@
+{
+  "family": "primepi",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "a4ac94e58474daa2422e0ef2faec91edd930c283",
+  "subdir": "primepi",
+  "module_prefix": "Primepi",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Primepi"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Primepi",
+      "config": "comparator.json",
+      "config_sha256": "9e16860dee18107ab96653b808c4564f7f06921d379fb1d29b59748eccf52253",
+      "challenge": "challenge/PrimepiChallenge.lean",
+      "challenge_sha256": "972c5302cb11567ecfd9f298c647322c5067a2e96fa784c480754c9f23fab45d",
+      "challenge_module": "PrimepiChallenge",
+      "solution_module": "Primepi",
+      "theorem_names": [
+        "Primepi.legendre",
+        "Primepi.meissel",
+        "Primepi.table",
+        "Primepi.lmo"
+      ],
+      "targets": "audits/primepi/Primepi.targets.txt"
+    }
+  ],
+  "sanity": "audits/primepi/Sanity.lean",
+  "sanity_theorems": [
+    "counts_published",
+    "count_is",
+    "prime_is",
+    "sign_is",
+    "factor_is",
+    "root_100",
+    "root_1000",
+    "root_10000",
+    "legendre_unfold",
+    "meissel_unfold",
+    "table_unfold",
+    "lmo_unfold",
+    "loop_succ",
+    "loop_enough",
+    "loop_more",
+    "run_is",
+    "legendre_run",
+    "meissel_run",
+    "legendre_numbers",
+    "legendre_applied",
+    "legendre_can_run",
+    "sheet_right",
+    "meissel_numbers",
+    "meissel_applied",
+    "meissel_can_run",
+    "lists_run",
+    "table_numbers",
+    "table_applied",
+    "table_can_run",
+    "root_4",
+    "root_10",
+    "root_20",
+    "root_31",
+    "root_42",
+    "lmo_numbers",
+    "primes_to_100",
+    "lmo_applied",
+    "lmo_can_run"
+  ],
+  "manifest": "lake-manifest.json"
+}

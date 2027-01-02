@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "\u27e8fun t => Nat.rec a (fun _ x => f x) t, rfl, fun _ => rfl\u27e9", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 49, "wall_s": 20.242, "proof": "\u27e8fun t => Nat.rec a (fun _ x => f x) t, rfl, fun _ => rfl\u27e9", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

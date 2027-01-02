@@ -1,0 +1,1382 @@
+module
+
+public import Mathlib.Analysis.SpecialFunctions.Complex.Arg
+public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Arctan
+public import Mathlib.Geometry.Euclidean.Angle.Unoriented.Affine
+public import Mathlib.MeasureTheory.Measure.Lebesgue.Complex
+import Mathlib.Geometry.Euclidean.Triangle
+import Mathlib.Geometry.Euclidean.Volume.Triangle
+import Mathlib.Geometry.Euclidean.Volume.MeasureSimplex
+import Mathlib.Tactic.FieldSimp
+import Mathlib.Tactic.FinCases
+import Mathlib.Tactic.LinearCombination
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
+
+/-!
+# Solving a triangle
+
+What the program `triangle.py` calculates from three parts of a triangle, and that it is right when nothing is
+rounded.
+
+The corners are numbered 0, 1 and 2. `s i` is the side opposite corner `i`, and `α i` is the angle at it, so the
+program's a, b, c and A, B, C are `s 0`, `s 1`, `s 2` and `α 0`, `α 1`, `α 2`. `T s α K` says that there are three
+points in the plane, not on one line, with these sides, these angles and the area `K`. Where a theorem speaks of
+corners `i`, `j`, `k`, they are the three corners in any order.
+-/
+
+public section
+
+/-- For three corners that are not on one line, the area of the filled triangle in the plane is half of two
+sides times the sine of the angle between them. Here `i`, `j`, `k` are the three corners in any order, and the
+angle is the one at `k`. A hint for the proof: `InnerProductSpace.euclideanHausdorffMeasure_eq_volume` joins
+Mathlib's area of a triangle, `Affine.Triangle.volume_eq_mul_sin`, with the area as a measure. -/
+theorem Triangle.area (P : Fin 3 → ℂ) (hP : AffineIndependent ℝ P) (i j k : Fin 3)
+    (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    MeasureTheory.volume.real (convexHull ℝ (Set.range P)) =
+      1 / 2 * dist (P k) (P i) * dist (P j) (P k) * Real.sin (EuclideanGeometry.angle (P i) (P k) (P j)) := by
+  have h := Affine.Triangle.volume_eq_mul_sin (⟨P, hP⟩ : Affine.Triangle ℝ ℂ) hki.symm hij hjk.symm
+  rw [Affine.Simplex.volume_eq_euclideanHausdorffMeasure_real_closedInterior,
+    ← Affine.Simplex.convexHull_eq_closedInterior] at h
+  have h2 : (MeasureTheory.Measure.euclideanHausdorffMeasure 2 : MeasureTheory.Measure ℂ) =
+      MeasureTheory.volume := by
+    have := InnerProductSpace.euclideanHausdorffMeasure_eq_volume (V := ℂ)
+    rwa [Complex.finrank_real_complex] at this
+  rw [h2] at h
+  simp only at h
+  rw [h, dist_comm (P i) (P k), dist_comm (P k) (P j)]
+  ring
+
+/-- What the school says about every triangle: the sides are positive, the angles lie between 0 and π and sum to
+π, the law of cosines, the law of sines, and the area from two sides and the angle between them. The sum is the
+last check of the program, which therefore never fails in exact arithmetic. -/
+theorem Triangle.laws (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    0 < s i ∧ 0 < α i ∧ α i < Real.pi ∧ α i + α j + α k = Real.pi ∧
+      s i ^ 2 = s j ^ 2 + s k ^ 2 - 2 * s j * s k * Real.cos (α i) ∧
+      s i * Real.sin (α j) = s j * Real.sin (α i) ∧
+      K = 1 / 2 * s i * s j * Real.sin (α k) := by
+  obtain ⟨P, hP, hp, hK⟩ := (hT s α K).1 h
+  have hne : ∀ a b, a ≠ b → P a ≠ P b := fun a b hab h => hab (hP.injective h)
+  have hnc : ¬ Collinear ℝ {P i, P j, P k} := by
+    have hh := (affineIndependent_iff_not_collinear_of_ne (k := ℝ) (p := P) hij hki.symm hjk).1 hP
+    exact hh
+  have h1 := hp i j k hij hjk hki
+  have h2 := hp j k i hjk hki hij
+  have h3 := hp k i j hki hij hjk
+  have hnc' : ¬ Collinear ℝ {P j, P i, P k} := by rwa [Set.insert_comm]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [h1.1]; exact dist_pos.2 (hne _ _ hjk)
+  · rw [h1.2]; exact EuclideanGeometry.angle_pos_of_not_collinear hnc'
+  · rw [h1.2]; exact EuclideanGeometry.angle_lt_pi_of_not_collinear hnc'
+  · rw [h1.2, h2.2, h3.2]
+    have := EuclideanGeometry.angle_add_angle_add_angle_eq_pi (P k) (hne _ _ hij)
+    rw [← this, EuclideanGeometry.angle_comm (P k) (P j) (P i)]
+    rw [EuclideanGeometry.angle_comm (P i) (P k) (P j), EuclideanGeometry.angle_comm (P j) (P i) (P k)]
+    ring
+  · rw [h1.1, h1.2, h2.1, h3.1]
+    have := EuclideanGeometry.law_cos (P j) (P i) (P k)
+    rw [dist_comm (P i) (P j)]
+    linear_combination this
+  · rw [h1.1, h1.2, h2.1, h2.2]
+    have := EuclideanGeometry.law_sin (P k) (P j) (P i)
+    have h4 := EuclideanGeometry.law_sin (P j) (P i) (P k)
+    rw [EuclideanGeometry.angle_comm (P j) (P i) (P k)] at *
+    rw [dist_comm (P j) (P k), dist_comm (P k) (P i)]
+    linear_combination -h4
+  · rw [hK, Triangle.area P hP i j k hij hjk hki, h1.1, h2.1, h3.2]
+    ring
+
+/-- For two lengths and an angle between 0 and π there is a triangle with these two sides and this angle between
+them. -/
+theorem Triangle.drawn (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i)
+    (x y θ : ℝ) (hx : 0 < x) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi) :
+    ∃ s α K, T s α K ∧ s i = x ∧ s j = y ∧ α k = θ := by
+  let P : Fin 3 → ℂ := fun l => if l = k then 0 else if l = j then (x : ℂ) else
+    ((y * Real.cos θ : ℝ) : ℂ) + ((y * Real.sin θ : ℝ) : ℂ) * Complex.I
+  have hk : P k = 0 := by simp [P]
+  have hj : P j = (x : ℂ) := by simp [P, hjk]
+  have hi : P i = ((y * Real.cos θ : ℝ) : ℂ) + ((y * Real.sin θ : ℝ) : ℂ) * Complex.I := by
+    simp [P, hki.symm, hij]
+  have hs := Real.sin_pos_of_pos_of_lt_pi h0 hπ
+  have hP : AffineIndependent ℝ P := by
+    rw [affineIndependent_iff_not_collinear_of_ne (k := ℝ) (p := P) hjk.symm hki hij.symm,
+      collinear_iff_of_mem (p₀ := P k) (by simp)]
+    rintro ⟨v, hv⟩
+    obtain ⟨r, hr⟩ := hv (P j) (by simp)
+    obtain ⟨t, ht⟩ := hv (P i) (by simp)
+    rw [hk, hj] at hr
+    rw [hk, hi] at ht
+    have a1 := congrArg Complex.re hr
+    have a2 := congrArg Complex.im hr
+    have a3 := congrArg Complex.im ht
+    simp at a1 a2 a3
+    rcases a2 with a2 | a2
+    · rw [a2] at a1; simp at a1; exact hx.ne' a1
+    · rw [a2] at a3; simp at a3
+      rcases a3 with a3 | a3
+      · exact hy.ne' a3
+      · exact hs.ne' a3
+  let s : Fin 3 → ℝ := fun l => dist (P (l + 1)) (P (l + 2))
+  let α : Fin 3 → ℝ := fun l => EuclideanGeometry.angle (P (l + 1)) (P l) (P (l + 2))
+  have hp : ∀ a b c, a ≠ b → b ≠ c → c ≠ a →
+      s a = dist (P b) (P c) ∧ α a = EuclideanGeometry.angle (P b) (P a) (P c) := by
+    intro a b c hab hbc hca
+    have : (b = a + 1 ∧ c = a + 2) ∨ (b = a + 2 ∧ c = a + 1) := by
+      revert a b c; decide
+    rcases this with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+    · exact ⟨dist_comm _ _, EuclideanGeometry.angle_comm _ _ _⟩
+  refine ⟨s, α, _, (hT s α _).2 ⟨P, hP, hp, rfl⟩, ?_, ?_, ?_⟩
+  · rw [(hp i j k hij hjk hki).1, hj, hk]; simp [abs_of_pos hx]
+  · rw [(hp j k i hjk hki hij).1, hk, hi, dist_comm, dist_zero_right, Complex.norm_add_mul_I]
+    rw [show (y * Real.cos θ) ^ 2 + (y * Real.sin θ) ^ 2 = y ^ 2 by
+      linear_combination y ^ 2 * Real.sin_sq_add_cos_sq θ]
+    exact Real.sqrt_sq hy.le
+  · rw [(hp k i j hki hij hjk).2, EuclideanGeometry.angle, hk, vsub_eq_sub, vsub_eq_sub, sub_zero, sub_zero,
+      InnerProductGeometry.angle, hj, Complex.inner, hi, Complex.norm_add_mul_I,
+      show (y * Real.cos θ) ^ 2 + (y * Real.sin θ) ^ 2 = y ^ 2 by
+        linear_combination y ^ 2 * Real.sin_sq_add_cos_sq θ, Real.sqrt_sq hy.le, Complex.norm_real,
+      Real.norm_of_nonneg hx.le]
+    refine (congrArg Real.arccos ?_).trans (Real.arccos_cos h0.le hπ.le)
+    simp [-Complex.ofReal_cos, -Complex.ofReal_sin]
+    field_simp
+
+/-- There is only one: two triangles that agree in two sides and the angle between them agree in every side,
+every angle and the area. -/
+theorem Triangle.same (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α s' α' : Fin 3 → ℝ) (K K' : ℝ) (h : T s α K) (h' : T s' α' K') (i j k : Fin 3)
+    (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) (h1 : s i = s' i) (h2 : s j = s' j) (h3 : α k = α' k) :
+    s = s' ∧ α = α' ∧ K = K' := by
+  have hl := fun a b c x y z => Triangle.laws T hT s α K h a b c x y z
+  have hl' := fun a b c x y z => Triangle.laws T hT s' α' K' h' a b c x y z
+  have h4 : s k = s' k := by
+    have e1 := (hl k i j hki hij hjk).2.2.2.2.1
+    have e2 := (hl' k i j hki hij hjk).2.2.2.2.1
+    rw [← h1, ← h2, ← h3, ← e1] at e2
+    exact ((sq_eq_sq₀ (hl' k i j hki hij hjk).1.le (hl k i j hki hij hjk).1.le).1 e2).symm
+  have hall : ∀ l, l = i ∨ l = j ∨ l = k := by intro l; omega
+  have hs : s = s' := by
+    funext l; rcases hall l with rfl | rfl | rfl <;> assumption
+  subst hs
+  have ha : ∀ a b c, a ≠ b → b ≠ c → c ≠ a → α a = α' a := by
+    intro a b c hab hbc hca
+    obtain ⟨p1, p2, p3, -, p5, -⟩ := hl a b c hab hbc hca
+    obtain ⟨-, q2, q3, -, q5, -⟩ := hl' a b c hab hbc hca
+    have b1 := (hl b c a hbc hca hab).1
+    have c1 := (hl c a b hca hab hbc).1
+    apply Real.injOn_cos ⟨p2.le, p3.le⟩ ⟨q2.le, q3.le⟩
+    have : 2 * s b * s c ≠ 0 := by positivity
+    apply mul_left_cancel₀ this
+    linarith
+  refine ⟨rfl, ?_, ?_⟩
+  · funext l; rcases hall l with rfl | rfl | rfl
+    · exact ha _ _ _ hij hjk hki
+    · exact ha _ _ _ hjk hki hij
+    · exact ha _ _ _ hki hij hjk
+  · rw [(hl i j k hij hjk hki).2.2.2.2.2.2, (hl' i j k hij hjk hki).2.2.2.2.2.2, h3]
+
+/-- For a positive `r` and an angle `θ` between 0 and π, the direction of the point `(r cos θ, r sin θ)` is `θ`.
+`Complex.arg ⟨x, y⟩` is what the program calls `atan2(y, x)`. -/
+theorem Triangle.direction (r θ : ℝ) (hr : 0 < r) (h0 : 0 < θ) (hπ : θ < Real.pi) :
+    Complex.arg ⟨r * Real.cos θ, r * Real.sin θ⟩ = θ := by
+  have h := Complex.arg_mul_cos_add_sin_mul_I hr (θ := θ) ⟨by linarith [Real.pi_pos], hπ.le⟩
+  refine Eq.trans ?_ h
+  congr 1
+  apply Complex.ext <;> simp [← Complex.ofReal_cos, ← Complex.ofReal_sin]
+
+/-- Theorem 6 of the README: the angle opposite the side `s i`, from `s i`, `s j` and the angle between them. -/
+theorem Triangle.opposite_angle (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    α i = Complex.arg ⟨s j - s i * Real.cos (α k), s i * Real.sin (α k)⟩ := by
+  obtain ⟨p1, p2, p3, -, p5, p6, -⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+  obtain ⟨q1, -⟩ := Triangle.laws T hT s α K h j k i hjk hki hij
+  obtain ⟨r1, -, -, -, r5, r6, -⟩ := Triangle.laws T hT s α K h k i j hki hij hjk
+  have e1 : s j - s i * Real.cos (α k) = s k * Real.cos (α i) := by
+    apply mul_left_cancel₀ (mul_pos two_pos q1).ne'
+    linear_combination -p5 - r5
+  have e2 : s i * Real.sin (α k) = s k * Real.sin (α i) := r6.symm
+  rw [e1, e2, Triangle.direction _ _ r1 p2 p3]
+
+/-- Kahan's form of the half-angle formula gives the angle `θ` opposite `r`, between the sides `p` and `q`. Here
+`p` and `q` are positive, `θ` lies between 0 and π, and `r` fits the law of cosines. This is Theorem 4 of the
+README, with the brackets of the function `_kahan_angle`. -/
+theorem Triangle.half_angle (p q r θ : ℝ) (hp : 0 < p) (hq : 0 < q)
+    (h0 : 0 < θ) (hπ : θ < Real.pi) (h : r ^ 2 = p ^ 2 + q ^ 2 - 2 * p * q * Real.cos θ) :
+    2 * Real.arctan √(((max p q - min p q) + r) * (min (min p q) r - (max p q - max (min p q) r)) /
+      ((max p q + (min p q + r)) * ((max p q - r) + min p q))) = θ := by
+  have hc : 0 < Real.cos (θ / 2) := Real.cos_pos_of_mem_Ioo ⟨by linarith, by linarith⟩
+  have hs : 0 < Real.sin (θ / 2) := Real.sin_pos_of_pos_of_lt_pi (by linarith) (by linarith)
+  have e : Real.cos θ = 2 * Real.cos (θ / 2) ^ 2 - 1 := by
+    rw [← Real.cos_two_mul, mul_div_cancel₀ θ two_ne_zero]
+  have e2 := Real.sin_sq_add_cos_sq (θ / 2)
+  have hpq : 0 < p * q := mul_pos hp hq
+  have n1 : (p + q + r) * (p + q - r) = 4 * (p * q) * Real.cos (θ / 2) ^ 2 := by
+    rw [e] at h; linear_combination -h
+  have n2 : (p - q + r) * (r - p + q) = 4 * (p * q) * Real.sin (θ / 2) ^ 2 := by
+    rw [e] at h; linear_combination h - 4 * p * q * e2
+  have key : ((max p q - min p q) + r) * (min (min p q) r - (max p q - max (min p q) r)) /
+      ((max p q + (min p q + r)) * ((max p q - r) + min p q)) = Real.tan (θ / 2) ^ 2 := by
+    have m1 := min_add_max (min p q) r
+    have a1 : ((max p q - min p q) + r) * (min (min p q) r - (max p q - max (min p q) r)) =
+        (p - q + r) * (r - p + q) := by
+      rw [show min (min p q) r - (max p q - max (min p q) r) = min p q + r - max p q by linarith]
+      rcases le_total p q with h1 | h1 <;> simp only [h1, max_eq_right, max_eq_left, min_eq_left, min_eq_right] <;> ring
+    have a2 : (max p q + (min p q + r)) * ((max p q - r) + min p q) = (p + q + r) * (p + q - r) := by
+      have := min_add_max p q
+      linear_combination (min p q + max p q + p + q) * this
+    rw [a1, a2, n1, n2, Real.tan_eq_sin_div_cos]
+    field_simp
+  rw [key, Real.sqrt_sq (Real.tan_eq_sin_div_cos (θ / 2) ▸ (div_pos hs hc).le),
+    Real.arctan_tan (by linarith) (by linarith)]
+  ring
+
+/-- In a triangle each side is shorter than the two others together. -/
+theorem Triangle.inequality (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3)
+    (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) : s i < s j + s k := by
+  obtain ⟨p1, p2, p3, -, p5, -⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+  obtain ⟨q1, -⟩ := Triangle.laws T hT s α K h j k i hjk hki hij
+  obtain ⟨r1, -⟩ := Triangle.laws T hT s α K h k i j hki hij hjk
+  have hc : -1 < Real.cos (α i) := by
+    rw [← Real.cos_pi]
+    exact Real.cos_lt_cos_of_nonneg_of_le_pi p2.le le_rfl p3
+  apply lt_of_pow_lt_pow_left₀ 2 (by positivity)
+  have := mul_pos (mul_pos q1 r1) (show 0 < 1 + Real.cos (α i) by linarith)
+  nlinarith
+
+/-- Three numbers, each less than the sum of the two others, are the sides of a triangle. -/
+theorem Triangle.from_sides (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s : Fin 3 → ℝ) (h : ∀ i j k, i ≠ j → j ≠ k → k ≠ i → s i < s j + s k) :
+    ∃ α K, T s α K := by
+  have a0 := h 0 1 2 (by decide) (by decide) (by decide)
+  have a1 := h 1 2 0 (by decide) (by decide) (by decide)
+  have a2 := h 2 0 1 (by decide) (by decide) (by decide)
+  have p0 : 0 < s 0 := by linarith
+  have p1 : 0 < s 1 := by linarith
+  have p2 : 0 < s 2 := by linarith
+  set c := (s 0 ^ 2 + s 1 ^ 2 - s 2 ^ 2) / (2 * s 0 * s 1) with hc
+  have c1 : -1 < c := by
+    rw [hc, lt_div_iff₀ (by positivity)]
+    nlinarith [mul_pos (show 0 < s 0 + s 1 - s 2 by linarith) (show 0 < s 0 + s 1 + s 2 by linarith)]
+  have c2 : c < 1 := by
+    rw [hc, div_lt_iff₀ (by positivity)]
+    nlinarith [mul_pos (show 0 < s 2 - s 0 + s 1 by linarith) (show 0 < s 2 + s 0 - s 1 by linarith)]
+  obtain ⟨s', α, K, ht, e0, e1, e2⟩ := Triangle.drawn T hT 0 1 2 (by decide) (by decide) (by decide)
+    (s 0) (s 1) (Real.arccos c) p0 p1 (Real.arccos_pos.2 c2)
+    (lt_of_le_of_ne (Real.arccos_le_pi c) (fun h => by rw [Real.arccos_eq_pi] at h; linarith))
+  obtain ⟨t1, -, -, -, t5, -⟩ := Triangle.laws T hT s' α K ht 2 0 1 (by decide) (by decide) (by decide)
+  have : s = s' := by
+    funext l
+    fin_cases l
+    · exact e0.symm
+    · exact e1.symm
+    · change s 2 = s' 2
+      rw [e0, e1, e2, Real.cos_arccos c1.le c2.le, hc] at t5
+      rw [← sq_eq_sq₀ p2.le t1.le, t5]
+      field_simp
+      ring
+  exact ⟨α, K, this ▸ ht⟩
+
+/-- The area from three sides in Kahan's form, as in the function `_kahan_area`. The program first sorts the
+sides, the longest first. Without rounding every order gives the same number, so the theorem asks for none. -/
+theorem Triangle.heron (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    K = 1 / 4 * √((s i + (s j + s k)) * (s k - (s i - s j)) * (s k + (s i - s j)) * (s i + (s j - s k))) := by
+  obtain ⟨p1, -, -, -, -, -, p7⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+  obtain ⟨q1, -⟩ := Triangle.laws T hT s α K h j k i hjk hki hij
+  obtain ⟨-, r2, r3, -, r5, -⟩ := Triangle.laws T hT s α K h k i j hki hij hjk
+  have hs := Real.sin_pos_of_pos_of_lt_pi r2 r3
+  have : (s i + (s j + s k)) * (s k - (s i - s j)) * (s k + (s i - s j)) * (s i + (s j - s k)) =
+      (4 * K) ^ 2 := by
+    rw [p7]
+    linear_combination (-s k ^ 2 + s i ^ 2 + s j ^ 2 + 2 * s i * s j * Real.cos (α k)) * r5 -
+      4 * s i ^ 2 * s j ^ 2 * Real.sin_sq_add_cos_sq (α k)
+  rw [this, Real.sqrt_sq (by rw [p7]; positivity)]
+  ring
+
+/-- Three sides given. The numbers `s`, `α` and `K` are the sides, the angles and the area of a triangle exactly
+when the program's test does not refuse the sides, each angle is what the function `_kahan_angle` gives (here
+`F`), and `K` is what `_kahan_area` gives. So, when nothing is rounded, the program finds a triangle whenever
+there is one, and the right one. -/
+theorem Triangle.three_sides (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (F : ℝ → ℝ → ℝ → ℝ)
+    (hF : ∀ p q r, F p q r = 2 * Real.arctan √(((max p q - min p q) + r) *
+      (min (min p q) r - (max p q - max (min p q) r)) /
+        ((max p q + (min p q + r)) * ((max p q - r) + min p q))))
+    (s α : Fin 3 → ℝ) (K : ℝ) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    T s α K ↔
+      (∀ a b c, a ≠ b → b ≠ c → c ≠ a → ¬ s a + s b ≤ s c ∧ α c = F (s a) (s b) (s c)) ∧
+      K = 1 / 4 * √((s i + (s j + s k)) * (s k - (s i - s j)) * (s k + (s i - s j)) * (s i + (s j - s k))) := by
+  have fwd : ∀ α K, T s α K → (∀ a b c, a ≠ b → b ≠ c → c ≠ a → ¬ s a + s b ≤ s c ∧ α c = F (s a) (s b) (s c)) := by
+    intro α K h a b c hab hbc hca
+    refine ⟨not_le.2 (Triangle.inequality T hT s α K h c a b hca hab hbc), ?_⟩
+    obtain ⟨-, r2, r3, -, r5, -⟩ := Triangle.laws T hT s α K h c a b hca hab hbc
+    rw [hF]
+    exact (Triangle.half_angle _ _ _ _ (Triangle.laws T hT s α K h a b c hab hbc hca).1
+      (Triangle.laws T hT s α K h b c a hbc hca hab).1 r2 r3 r5).symm
+  refine ⟨fun h => ⟨fwd α K h, Triangle.heron T hT s α K h i j k hij hjk hki⟩, fun ⟨h1, h2⟩ => ?_⟩
+  obtain ⟨α', K', h'⟩ := Triangle.from_sides T hT s
+    (fun a b c hab hbc hca => not_le.1 (h1 b c a hbc hca hab).1)
+  have ha : α = α' := by
+    have d : ∀ l : Fin 3, l + 1 ≠ l + 2 ∧ l + 2 ≠ l ∧ l ≠ l + 1 := by decide
+    funext l
+    rw [(h1 (l + 1) (l + 2) l (d l).1 (d l).2.1 (d l).2.2).2]
+    exact (fwd α' K' h' (l + 1) (l + 2) l (d l).1 (d l).2.1 (d l).2.2).2.symm
+  rw [ha, h2, ← Triangle.heron T hT s α' K' h' i j k hij hjk hki]; exact h'
+
+/-- Two sides and the angle between them given. Let `s i` and `s j` be positive and `α k` between 0 and π. Then
+`s`, `α` and `K` belong to a triangle exactly when the third side, the two other angles and the area are what
+the program calculates: the side with `hypot` (written out here as a square root), the angles with `atan2` and
+the area as half a product. -/
+theorem Triangle.two_sides (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i)
+    (hi : 0 < s i) (hj : 0 < s j) (h0 : 0 < α k) (hπ : α k < Real.pi) :
+    T s α K ↔
+      s k = √((s i - s j) ^ 2 + (2 * √(s i * s j) * Real.sin (α k / 2)) ^ 2) ∧
+      α i = Complex.arg ⟨(s j - s i) + 2 * s i * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s i * Real.sin (α k)⟩ ∧
+      α j = Complex.arg ⟨(s i - s j) + 2 * s j * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s j * Real.sin (α k)⟩ ∧
+      K = 1 / 2 * s i * s j * Real.sin (α k) := by
+  have fwd : ∀ (s α : Fin 3 → ℝ) (K : ℝ), T s α K →
+      s k = √((s i - s j) ^ 2 + (2 * √(s i * s j) * Real.sin (α k / 2)) ^ 2) ∧
+      α i = Complex.arg ⟨(s j - s i) + 2 * s i * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s i * Real.sin (α k)⟩ ∧
+      α j = Complex.arg ⟨(s i - s j) + 2 * s j * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s j * Real.sin (α k)⟩ ∧
+      K = 1 / 2 * s i * s j * Real.sin (α k) := by
+    intro s α K h
+    obtain ⟨p1, -, -, -, -, -, p7⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+    obtain ⟨q1, -⟩ := Triangle.laws T hT s α K h j k i hjk hki hij
+    obtain ⟨r1, -, -, -, r5, -⟩ := Triangle.laws T hT s α K h k i j hki hij hjk
+    have e : Real.cos (α k) = 1 - 2 * Real.sin (α k / 2) ^ 2 := by
+      have h1 := Real.cos_two_mul (α k / 2)
+      rw [mul_div_cancel₀ _ two_ne_zero] at h1
+      linear_combination h1 + 2 * Real.sin_sq_add_cos_sq (α k / 2)
+    refine ⟨?_, ?_, ?_, p7⟩
+    · rw [← Real.sqrt_sq r1.le, r5, mul_pow, mul_pow, Real.sq_sqrt (by positivity), e]
+      congr 1
+      ring
+    · rw [Triangle.opposite_angle T hT s α K h i j k hij hjk hki, e]
+      congr 2
+      ring
+    · rw [Triangle.opposite_angle T hT s α K h j i k hij.symm hki.symm hjk.symm, e]
+      congr 2
+      ring
+  refine ⟨fwd s α K, fun ⟨h1, h2, h3, h4⟩ => ?_⟩
+  obtain ⟨s', α', K', ht, e1, e2, e3⟩ := Triangle.drawn T hT i j k hij hjk hki (s i) (s j) (α k) hi hj h0 hπ
+  obtain ⟨f1, f2, f3, f4⟩ := fwd s' α' K' ht
+  rw [e1, e2, e3] at f1 f2 f3 f4
+  have hall : ∀ l, l = i ∨ l = j ∨ l = k := by intro l; omega
+  have hs : s = s' := by
+    funext l; rcases hall l with rfl | rfl | rfl
+    · exact e1.symm
+    · exact e2.symm
+    · rw [h1, f1]
+  have ha : α = α' := by
+    funext l; rcases hall l with rfl | rfl | rfl
+    · rw [h2, f2]
+    · rw [h3, f3]
+    · exact e3.symm
+  rw [hs, ha, h4, ← f4]; exact ht
+
+/-- For two positive angles with a sum below π and a positive number `r` there is a triangle with these angles
+in which each side is `r` times the sine of the angle opposite it. -/
+theorem Triangle.with_angles (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (u v t : Fin 3) (huv : u ≠ v) (hvt : v ≠ t) (htu : t ≠ u) (a b r : ℝ) (ha : 0 < a) (hb : 0 < b)
+    (hab : a + b < Real.pi) (hr : 0 < r) :
+    ∃ s α K, T s α K ∧ α u = a ∧ α v = b ∧ α t = Real.pi - (a + b) ∧
+      ∀ l, s l = r * Real.sin (α l) := by
+  have sa := Real.sin_pos_of_pos_of_lt_pi ha (by linarith)
+  have sb := Real.sin_pos_of_pos_of_lt_pi hb (by linarith)
+  have sc := Real.sin_pos_of_pos_of_lt_pi (add_pos ha hb) hab
+  obtain ⟨s, α, K, h, e1, e2, e3⟩ := Triangle.drawn T hT u v t huv hvt htu (r * Real.sin a)
+    (r * Real.sin b) (Real.pi - (a + b)) (by positivity) (by positivity) (by linarith) (by linarith)
+  have hu : α u = a := by
+    rw [Triangle.opposite_angle T hT s α K h u v t huv hvt htu, e1, e2, e3, Real.cos_pi_sub, Real.sin_pi_sub]
+    have : r * Real.sin b - r * Real.sin a * -Real.cos (a + b) = r * Real.sin (a + b) * Real.cos a := by
+      have h1 : Real.sin b = Real.sin (a + b) * Real.cos a - Real.cos (a + b) * Real.sin a := by
+        rw [← Real.sin_sub]; congr 1; ring
+      rw [h1]; ring
+    rw [this, show r * Real.sin a * Real.sin (a + b) = r * Real.sin (a + b) * Real.sin a by ring]
+    exact Triangle.direction _ _ (by positivity) ha (by linarith)
+  obtain ⟨-, -, -, p4, -, p6, -⟩ := Triangle.laws T hT s α K h u v t huv hvt htu
+  obtain ⟨-, -, -, -, -, q6, -⟩ := Triangle.laws T hT s α K h t u v htu huv hvt
+  have hv : α v = b := by rw [hu, e3] at p4; linarith
+  refine ⟨s, α, K, h, hu, hv, e3, fun l => ?_⟩
+  have hall : l = u ∨ l = v ∨ l = t := by omega
+  rcases hall with rfl | rfl | rfl
+  · rw [e1, hu]
+  · rw [e2, hv]
+  · rw [e1, hu] at q6
+    apply mul_right_cancel₀ sa.ne'
+    rw [q6]; ring
+
+/-- Two angles `α u` and `α v` and one side `s i` given, where the side may lie opposite any of the three
+angles. The side and the two angles are positive, and the two angles sum to less than π. The program takes the
+sine of the third angle from the smaller of `α u + α v` and `π - (α u + α v)`; `S` holds the three sines. The
+numbers belong to a triangle exactly when the third angle, the two other sides and the area are what the program
+calculates. In the area `j` and `k` may be the two other corners in either order. -/
+theorem Triangle.two_angles (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α S : Fin 3 → ℝ) (K : ℝ) (u v t : Fin 3) (huv : u ≠ v) (hvt : v ≠ t) (htu : t ≠ u)
+    (hS : ∀ l, S l = if l = t then Real.sin (min (α u + α v) (Real.pi - (α u + α v)))
+      else Real.sin (α l))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) (hi : 0 < s i)
+    (hu : 0 < α u) (hv : 0 < α v) (hπ : α u + α v < Real.pi) :
+    T s α K ↔
+      α t = Real.pi - (α u + α v) ∧
+      (∀ l, l ≠ i → s l = s i / S i * S l) ∧
+      K = 1 / 2 * s i * s j * S k := by
+  have hall : ∀ l, l = u ∨ l = v ∨ l = t := by intro l; omega
+  have hmin : Real.sin (min (α u + α v) (Real.pi - (α u + α v))) = Real.sin (α u + α v) := by
+    rcases min_choice (α u + α v) (Real.pi - (α u + α v)) with h | h <;> rw [h]
+    exact Real.sin_pi_sub _
+  have fwd : ∀ (s' α' : Fin 3 → ℝ) (K' : ℝ), T s' α' K' → α' u = α u → α' v = α v →
+      α' t = Real.pi - (α u + α v) ∧ (∀ l, S l = Real.sin (α' l)) ∧
+      (∀ l, l ≠ i → s' l = s' i / S i * S l) ∧
+      K' = 1 / 2 * s' i * s' j * S k := by
+    intro s' α' K' h e1 e2
+    have ht : α' t = Real.pi - (α u + α v) := by
+      have := (Triangle.laws T hT s' α' K' h u v t huv hvt htu).2.2.2.1
+      rw [e1, e2] at this; linarith
+    have hSS : ∀ l, S l = Real.sin (α' l) := by
+      intro l
+      rw [hS]
+      rcases hall l with rfl | rfl | rfl
+      · rw [ite_eq_right htu.symm, e1]
+      · rw [ite_eq_right hvt, e2]
+      · rw [ite_eq_left rfl, hmin, ht, Real.sin_pi_sub]
+    refine ⟨ht, hSS, fun j hj => ?_, ?_⟩
+    · obtain ⟨k, hjk, hki⟩ : ∃ k, j ≠ k ∧ k ≠ i :=
+        (by decide : ∀ i j : Fin 3, ∃ k, j ≠ k ∧ k ≠ i) i j
+      obtain ⟨-, p2, p3, -, -, p6, -⟩ := Triangle.laws T hT s' α' K' h i j k hj.symm hjk hki
+      have := Real.sin_pos_of_pos_of_lt_pi p2 p3
+      rw [hSS, hSS, div_mul_eq_mul_div, eq_div_iff this.ne']
+      exact p6.symm
+    · rw [hSS]
+      exact (Triangle.laws T hT s' α' K' h i j k hij hjk hki).2.2.2.2.2.2
+  constructor
+  · intro h
+    obtain ⟨f1, -, f3, f4⟩ := fwd s α K h rfl rfl
+    exact ⟨f1, f3, f4⟩
+  · rintro ⟨h1, h2, h3⟩
+    have hSi : 0 < S i := by
+      rw [hS]
+      split_ifs with hit
+      · rw [hmin]; exact Real.sin_pos_of_pos_of_lt_pi (by linarith) hπ
+      · rcases hall i with rfl | rfl | rfl
+        · exact Real.sin_pos_of_pos_of_lt_pi hu (by linarith)
+        · exact Real.sin_pos_of_pos_of_lt_pi hv (by linarith)
+        · exact absurd rfl hit
+    obtain ⟨s', α', K', h', e1, e2, e3, e4⟩ := Triangle.with_angles T hT u v t huv hvt htu (α u) (α v)
+      (s i / S i) hu hv hπ (by positivity)
+    obtain ⟨f1, f2, f3, f4⟩ := fwd s' α' K' h' e1 e2
+    have ei : s' i = s i := by rw [e4, ← f2]; field_simp
+    have hs : s = s' := by
+      funext l
+      by_cases hl : l = i
+      · rw [hl, ei]
+      · rw [h2 l hl, f3 l hl, ei]
+    have ha : α = α' := by
+      funext l; rcases hall l with rfl | rfl | rfl
+      · exact e1.symm
+      · exact e2.symm
+      · rw [h1, e3]
+    rw [hs, ha, h3, ← ei, hs, ← f4]; exact h'
+
+/-- Theorem 8 of the README, as algebra. Drop a perpendicular onto the third side: it has the length `y sin θ`.
+The law of cosines, read as an equation for the third side `z`, says that `z - y cos θ` squared is the square of
+`x` minus the square of this height. -/
+theorem Triangle.height (x y z θ : ℝ) :
+    (x ^ 2 = y ^ 2 + z ^ 2 - 2 * y * z * Real.cos θ ↔
+      (z - y * Real.cos θ) ^ 2 = x ^ 2 - (y * Real.sin θ) ^ 2) ∧
+    (y * Real.cos θ) ^ 2 = y ^ 2 - (y * Real.sin θ) ^ 2 := by
+  have hsc := Real.sin_sq_add_cos_sq θ
+  refine ⟨?_, by linear_combination y ^ 2 * hsc⟩
+  constructor <;> intro H <;> linear_combination (-1 : ℝ) * H + y ^ 2 * hsc
+
+/-- The two roots as the program writes them. `r` is its square root, each factor rooted alone, `h` the height,
+which is at most `x`, and `m` stands for `y cos θ`. The two fractions that the program uses in place of `m + r`
+and `m - r` have these values, when what they divide by is not 0. -/
+theorem Triangle.roots (x y m h r : ℝ) (h0 : 0 ≤ h) (hx : h ≤ x) (hr : r = √(x - h) * √(x + h))
+    (hm : m ^ 2 = y ^ 2 - h ^ 2) :
+    r ^ 2 = x ^ 2 - h ^ 2 ∧ (r - m ≠ 0 → (x - y) * (x + y) / (r - m) = m + r) ∧
+      (m + r ≠ 0 → (y - x) * (y + x) / (m + r) = m - r) := by
+  have hr2 : r ^ 2 = x ^ 2 - h ^ 2 := by
+    rw [hr, mul_pow, Real.sq_sqrt (by linarith), Real.sq_sqrt (by linarith)]; ring
+  refine ⟨hr2, fun e => ?_, fun e => ?_⟩
+  · rw [div_eq_iff e]; linear_combination hm - hr2
+  · rw [div_eq_iff e]; linear_combination hr2 - hm
+
+/-- `Triangle.third_side` for an angle of π / 2 or more, where the list is empty or has one entry. -/
+theorem Triangle.third_side_wide (x y θ h r z w : ℝ) (hy : 0 < y) (h0 : Real.pi / 2 ≤ θ) (hπ : θ < Real.pi)
+    (hh : h = y * Real.sin θ) (hr : r = √(x - h) * √(x + h)) :
+    (z, w) ∈ (if x ≤ y then [] else [((x - y) * (x + y) / (r - y * Real.cos θ), r)]) ↔
+      0 < x ∧ 0 < z ∧ w = z - y * Real.cos θ ∧ x ^ 2 = y ^ 2 + z ^ 2 - 2 * y * z * Real.cos θ := by
+  have hs := Real.sin_pos_of_pos_of_lt_pi (by linarith [Real.pi_pos]) hπ
+  have hs1 := Real.sin_le_one θ
+  have hh0 : 0 < h := by rw [hh]; positivity
+  have hhy : h ≤ y := by rw [hh]; nlinarith
+  have hr0 : 0 ≤ r := by rw [hr]; positivity
+  obtain ⟨hq, hy2⟩ := Triangle.height x y z θ
+  rw [← hh] at hq hy2
+  have hR := fun hx => Triangle.roots x y _ h r hh0.le hx hr hy2
+  rw [hq]
+  have hm : y * Real.cos θ ≤ 0 := mul_nonpos_of_nonneg_of_nonpos hy.le
+    (Real.cos_nonpos_of_pi_div_two_le_of_le h0 (by linarith [Real.pi_pos]))
+  generalize y * Real.cos θ = m at *
+  split_ifs with c2
+  · simp only [List.not_mem_nil, false_iff, not_and]
+    intro hx hz _ H
+    nlinarith
+  · obtain ⟨hr2, hv, -⟩ := hR (by linarith)
+    have e : 0 < r - m := by
+      have : 0 < r := by
+        refine lt_of_le_of_ne hr0 fun h => ?_
+        rw [← h] at hr2; nlinarith
+      linarith
+    have e1 := hv e.ne'
+    rw [e1]
+    have e2 : 0 < m + r := by
+      rw [← e1]; exact div_pos (mul_pos (by linarith) (by linarith)) e
+    simp only [List.mem_singleton, Prod.mk.injEq]
+    constructor
+    · rintro ⟨rfl, rfl⟩
+      exact ⟨by linarith, e2, by ring, by rw [← hr2]; ring⟩
+    · rintro ⟨-, h2, rfl, h4⟩
+      rw [← hr2, sq_eq_sq₀ (by linarith) hr0] at h4
+      exact ⟨by linarith, h4⟩
+
+/-- `Triangle.third_side` for an angle below π / 2, where the list has one entry, none, one or two, in the order
+of the tests of the function `_ssa_third_sides`. -/
+theorem Triangle.third_side_sharp (x y θ h r z w : ℝ) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi / 2)
+    (hh : h = y * Real.sin θ) (hr : r = √(x - h) * √(x + h)) :
+    (z, w) ∈ (if y ≤ x then [(y * Real.cos θ + r, r)]
+      else if x - h < 0 then []
+      else if x - h ≤ 0 then [(y * Real.cos θ, 0)]
+      else [(y * Real.cos θ + r, r), ((y - x) * (y + x) / (y * Real.cos θ + r), -r)]) ↔
+      0 < x ∧ 0 < z ∧ w = z - y * Real.cos θ ∧ x ^ 2 = y ^ 2 + z ^ 2 - 2 * y * z * Real.cos θ := by
+  have hs := Real.sin_pos_of_pos_of_lt_pi h0 (by linarith)
+  have hs1 := Real.sin_le_one θ
+  have hh0 : 0 < h := by rw [hh]; positivity
+  have hhy : h ≤ y := by rw [hh]; nlinarith
+  have hr0 : 0 ≤ r := by rw [hr]; positivity
+  obtain ⟨hq, hy2⟩ := Triangle.height x y z θ
+  rw [← hh] at hq hy2
+  have hR := fun hx => Triangle.roots x y _ h r hh0.le hx hr hy2
+  rw [hq]
+  have hm : 0 < y * Real.cos θ := mul_pos hy (Real.cos_pos_of_mem_Ioo ⟨by linarith, hπ⟩)
+  generalize y * Real.cos θ = m at *
+  split_ifs with c3 c4 c5
+  · have hr2 := (hR (by linarith)).1
+    simp only [List.mem_singleton, Prod.mk.injEq]
+    constructor
+    · rintro ⟨rfl, rfl⟩
+      exact ⟨by linarith, by linarith, by ring, by rw [← hr2]; ring⟩
+    · rintro ⟨-, h2, rfl, h4⟩
+      rw [← hr2] at h4
+      have : z - m = r := by
+        rcases sq_eq_sq_iff_eq_or_eq_neg.1 h4 with h | h
+        · exact h
+        · exfalso
+          have : m ≤ r := by
+            rw [← sq_le_sq₀ hm.le hr0, hr2, hy2]; nlinarith
+          linarith
+      exact ⟨by linarith, this⟩
+  · simp only [List.not_mem_nil, false_iff, not_and]
+    intro hx hz _ H
+    nlinarith [sq_nonneg (z - m)]
+  · have hxh : x = h := by linarith
+    simp only [List.mem_singleton, Prod.mk.injEq]
+    constructor
+    · rintro ⟨rfl, rfl⟩
+      exact ⟨by linarith, hm, by ring, by rw [hxh]; ring⟩
+    · rintro ⟨-, h2, rfl, h4⟩
+      rw [hxh, sub_self] at h4
+      have := pow_eq_zero_iff (two_ne_zero) |>.1 h4
+      exact ⟨by linarith, this⟩
+  · obtain ⟨hr2, -, hv⟩ := hR (by linarith)
+    have e1 := hv (by positivity)
+    rw [e1]
+    have e2 : 0 < m - r := by
+      rw [← e1]; exact div_pos (mul_pos (by linarith) (by linarith)) (by positivity)
+    simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq]
+    constructor
+    · rintro (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩)
+      · exact ⟨by linarith, by linarith, by ring, by rw [← hr2]; ring⟩
+      · exact ⟨by linarith, e2, by ring, by rw [← hr2]; ring⟩
+    · rintro ⟨-, h2, rfl, h4⟩
+      rw [← hr2] at h4
+      rcases sq_eq_sq_iff_eq_or_eq_neg.1 h4 with h | h
+      · exact Or.inl ⟨by linarith, h⟩
+      · exact Or.inr ⟨by linarith, h⟩
+
+/-- The list of the function `_ssa_third_sides`, without its tolerance for rounding. Given are the side `x`, the
+side `y` and the angle `θ` opposite `x`; `y` is positive and `θ` lies between 0 and π. A pair `(z, w)` is in the
+list exactly when `x` and `z` are positive, `z` solves the law of cosines, and `w` is `z - y cos θ`. -/
+theorem Triangle.third_side (x y θ h r z w : ℝ) (L : List (ℝ × ℝ)) (hy : 0 < y) (h0 : 0 < θ)
+    (hπ : θ < Real.pi) (hh : h = y * Real.sin θ) (hr : r = √(x - h) * √(x + h))
+    (hL : L = if Real.pi / 2 ≤ θ then
+        if x ≤ y then [] else [((x - y) * (x + y) / (r - y * Real.cos θ), r)]
+      else if y ≤ x then [(y * Real.cos θ + r, r)]
+      else if x - h < 0 then []
+      else if x - h ≤ 0 then [(y * Real.cos θ, 0)]
+      else [(y * Real.cos θ + r, r), ((y - x) * (y + x) / (y * Real.cos θ + r), -r)]) :
+    (z, w) ∈ L ↔
+      0 < x ∧ 0 < z ∧ w = z - y * Real.cos θ ∧ x ^ 2 = y ^ 2 + z ^ 2 - 2 * y * z * Real.cos θ := by
+  rw [hL]
+  split
+  · next c => exact Triangle.third_side_wide x y θ h r z w hy c hπ hh hr
+  · next c => exact Triangle.third_side_sharp x y θ h r z w hy h0 (not_le.1 c) hh hr
+
+/-- Two sides and an angle that is not between them: `x` opposite the angle `θ`, and `y`. Here `y` is positive
+and `θ` lies between 0 and π. `L` is the list of the function `_ssa_third_sides` without its tolerance for
+rounding. Its third sides come with the longer one first, never the same one twice. Numbers with these three
+parts belong to a triangle exactly when one entry of the list gives the third side, the two other angles and the
+area in the way the program calculates them, before its function `_close_angles`. -/
+theorem Triangle.ambiguous (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i)
+    (x y θ h r : ℝ) (L : List (ℝ × ℝ)) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi)
+    (hh : h = y * Real.sin θ) (hr : r = √(x - h) * √(x + h))
+    (hL : L = if Real.pi / 2 ≤ θ then
+        if x ≤ y then [] else [((x - y) * (x + y) / (r - y * Real.cos θ), r)]
+      else if y ≤ x then [(y * Real.cos θ + r, r)]
+      else if x - h < 0 then []
+      else if x - h ≤ 0 then [(y * Real.cos θ, 0)]
+      else [(y * Real.cos θ + r, r), ((y - x) * (y + x) / (y * Real.cos θ + r), -r)]) :
+    (L.map Prod.fst).Pairwise (· > ·) ∧
+      ∀ (s α : Fin 3 → ℝ) (K : ℝ), s i = x → s j = y → α i = θ →
+        (T s α K ↔ ∃ p ∈ L, s k = p.1 ∧
+          α j = Complex.arg ⟨p.2, y * Real.sin θ⟩ ∧
+          α k = Complex.arg ⟨y * Real.sin θ ^ 2 - p.2 * Real.cos θ, p.1 * Real.sin θ⟩ ∧
+          K = 1 / 2 * y * p.1 * Real.sin θ) := by
+  have hmem := fun z w => Triangle.third_side x y θ h r z w L hy h0 hπ hh hr hL
+  have hs := Real.sin_pos_of_pos_of_lt_pi h0 hπ
+  constructor
+  · rw [hL]
+    split_ifs with c1 c2 c3 c4 c5 <;> simp
+    have hhp : 0 < h := by rw [hh]; positivity
+    have hr0 : 0 < r := by rw [hr]; exact mul_pos (Real.sqrt_pos.2 (by linarith)) (Real.sqrt_pos.2 (by linarith))
+    have hw := ((hmem ((y - x) * (y + x) / (y * Real.cos θ + r)) (-r)).1 (by
+      rw [hL]; simp [c1, c3, c4, c5])).2.2.1
+    linarith
+  · have fwd : ∀ (s α : Fin 3 → ℝ) (K : ℝ), s i = x → s j = y → α i = θ → T s α K →
+        (s k, s k - y * Real.cos θ) ∈ L ∧
+          α j = Complex.arg ⟨s k - y * Real.cos θ, y * Real.sin θ⟩ ∧
+          α k = Complex.arg ⟨y * Real.sin θ ^ 2 - (s k - y * Real.cos θ) * Real.cos θ, s k * Real.sin θ⟩ ∧
+          K = 1 / 2 * y * s k * Real.sin θ := by
+      intro s α K e1 e2 e3 ht
+      obtain ⟨p1, -, -, -, p5, -⟩ := Triangle.laws T hT s α K ht i j k hij hjk hki
+      obtain ⟨-, -, -, -, -, -, q7⟩ := Triangle.laws T hT s α K ht j k i hjk hki hij
+      obtain ⟨r1, -⟩ := Triangle.laws T hT s α K ht k i j hki hij hjk
+      have a1 := Triangle.opposite_angle T hT s α K ht j k i hjk hki hij
+      have a2 := Triangle.opposite_angle T hT s α K ht k j i hjk.symm hij.symm hki.symm
+      rw [e1, e2, e3] at p5
+      rw [e1] at p1
+      rw [e2, e3] at q7 a1 a2
+      refine ⟨(hmem _ _).2 ⟨p1, r1, rfl, p5⟩, a1, ?_, q7⟩
+      rw [a2]; congr 2
+      linear_combination -y * Real.sin_sq_add_cos_sq θ
+    intro s α K e1 e2 e3
+    constructor
+    · intro ht
+      exact ⟨_, (fwd s α K e1 e2 e3 ht).1, rfl, (fwd s α K e1 e2 e3 ht).2⟩
+    · rintro ⟨⟨z, w⟩, hp, f1, f2, f3, f4⟩
+      simp only at f1 f2 f3 f4
+      obtain ⟨g1, g2, rfl, g4⟩ := (hmem z w).1 hp
+      obtain ⟨s', α', K', ht, t1, t2, t3⟩ := Triangle.drawn T hT j k i hjk hki hij y z θ hy g2 h0 hπ
+      have t4 : s' i = x := by
+        obtain ⟨p1, -, -, -, p5, -⟩ := Triangle.laws T hT s' α' K' ht i j k hij hjk hki
+        rw [t1, t2, t3, ← g4] at p5
+        exact (sq_eq_sq₀ p1.le g1.le).1 p5
+      obtain ⟨-, u2, u3, u4⟩ := fwd s' α' K' t4 t1 t3 ht
+      rw [t2] at u2 u3 u4
+      have hall : ∀ l, l = i ∨ l = j ∨ l = k := by intro l; omega
+      have hs : s = s' := by
+        funext l; rcases hall l with rfl | rfl | rfl
+        · rw [e1, t4]
+        · rw [e2, t1]
+        · rw [f1, t2]
+      have ha : α = α' := by
+        funext l; rcases hall l with rfl | rfl | rfl
+        · rw [e3, t3]
+        · rw [f2, u2]
+        · rw [f3, u3]
+      rw [hs, ha, f4, ← u4]; exact ht
+
+/-- The table of Theorem 8 in the README: how many triangles have the side `x` opposite the angle `θ`, and the
+other side `y`, for a positive `y` and a `θ` between 0 and π. Each triangle is counted once, by its sides,
+angles and area. An angle of π / 2 or more allows none when `x ≤ y` and one otherwise. A smaller angle allows
+one when `y ≤ x`; when `x` is shorter than `y` it allows none below the height `y sin θ`, one at the height and
+two above it. -/
+theorem Triangle.how_many (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j : Fin 3) (hij : i ≠ j) (x y θ : ℝ) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi) :
+    {q : (Fin 3 → ℝ) × (Fin 3 → ℝ) × ℝ |
+        T q.1 q.2.1 q.2.2 ∧ q.1 i = x ∧ q.1 j = y ∧ q.2.1 i = θ}.ncard =
+      if Real.pi / 2 ≤ θ then if x ≤ y then 0 else 1
+      else if y ≤ x then 1
+      else if x < y * Real.sin θ then 0
+      else if x = y * Real.sin θ then 1
+      else 2 := by
+  obtain ⟨k, hjk, hki⟩ : ∃ k, j ≠ k ∧ k ≠ i := (by decide : ∀ i j : Fin 3, ∃ k, j ≠ k ∧ k ≠ i) i j
+  obtain ⟨L, hL⟩ : ∃ L : List (ℝ × ℝ), L = _ := ⟨_, rfl⟩
+  obtain ⟨hp, hm⟩ := Triangle.ambiguous T hT i j k hij hjk hki x y θ _ _ L hy h0 hπ rfl rfl hL
+  have hall : ∀ l, l = i ∨ l = j ∨ l = k := by intro l; omega
+  classical
+  let g : ℝ × ℝ → (Fin 3 → ℝ) × (Fin 3 → ℝ) × ℝ := fun p =>
+    (fun l => if l = i then x else if l = j then y else p.1,
+     fun l => if l = i then θ else if l = j then Complex.arg ⟨p.2, y * Real.sin θ⟩ else
+       Complex.arg ⟨y * Real.sin θ ^ 2 - p.2 * Real.cos θ, p.1 * Real.sin θ⟩,
+     1 / 2 * y * p.1 * Real.sin θ)
+  have hset : {q : (Fin 3 → ℝ) × (Fin 3 → ℝ) × ℝ |
+      T q.1 q.2.1 q.2.2 ∧ q.1 i = x ∧ q.1 j = y ∧ q.2.1 i = θ} = ((L.map g).toFinset : Set _) := by
+    ext ⟨s, α, K⟩
+    simp only [Set.mem_ofPred_eq, List.coe_toFinset, List.mem_map]
+    constructor
+    · rintro ⟨ht, e1, e2, e3⟩
+      obtain ⟨p, hpL, f1, f2, f3, f4⟩ := (hm s α K e1 e2 e3).1 ht
+      refine ⟨p, hpL, ?_⟩
+      refine Prod.ext ?_ (Prod.ext ?_ f4.symm)
+      · funext l; rcases hall l with rfl | rfl | rfl
+        · simp [g, e1]
+        · simp [g, e2, hij.symm]
+        · simp [g, f1, hki, hjk.symm]
+      · funext l; rcases hall l with rfl | rfl | rfl
+        · simp [g, e3]
+        · simp [g, f2, hij.symm]
+        · simp [g, f3, hki, hjk.symm]
+    · rintro ⟨p, hpL, hg⟩
+      obtain ⟨rfl, rfl, rfl⟩ : _ = s ∧ _ = α ∧ _ = K := by
+        simpa [g, Prod.ext_iff] using hg
+      have e1 : (if i = i then x else if i = j then y else p.1) = x := by simp
+      have e2 : (if j = i then x else if j = j then y else p.1) = y := by simp [hij.symm]
+      have e3 : (if i = i then θ else if i = j then Complex.arg ⟨p.2, y * Real.sin θ⟩ else
+        Complex.arg ⟨y * Real.sin θ ^ 2 - p.2 * Real.cos θ, p.1 * Real.sin θ⟩) = θ := by simp
+      refine ⟨(hm _ _ _ e1 e2 e3).2 ⟨p, hpL, ?_, ?_, ?_, by ring⟩, e1, e2, e3⟩
+      · simp [hki, hjk.symm]
+      · simp [hij.symm]
+      · simp [hki, hjk.symm]
+  have hnd : (L.map g).Nodup := by
+    have h1 : (L.map Prod.fst).Nodup := hp.imp fun h => ne_of_gt h
+    have h2 : L.map Prod.fst = (L.map g).map fun q => q.1 k := by
+      rw [List.map_map]
+      refine List.map_congr_left fun p _ => ?_
+      simp [g, hki, hjk.symm]
+    rw [h2] at h1
+    exact h1.of_map _
+  rw [hset, Set.ncard_coe_finset, List.toFinset_card_of_nodup hnd, List.length_map, hL]
+  split_ifs with c1 c2 c3 c4 c5 c6 c7 c8 c9 <;> first | rfl | (exfalso; grind)
+
+/-- Kahan's form and the law of cosines give the same angle when nothing is rounded, for positive `p` and `q`
+and a side `r` between their difference and their sum. -/
+theorem Triangle.school_rule (F : ℝ → ℝ → ℝ → ℝ)
+    (hF : ∀ p q r, F p q r = 2 * Real.arctan √(((max p q - min p q) + r) *
+      (min (min p q) r - (max p q - max (min p q) r)) /
+        ((max p q + (min p q + r)) * ((max p q - r) + min p q))))
+    (p q r : ℝ) (hp : 0 < p) (hq : 0 < q) (h1 : |p - q| < r) (h2 : r < p + q) :
+    F p q r = Real.arccos ((p ^ 2 + q ^ 2 - r ^ 2) / (2 * p * q)) := by
+  rw [abs_lt] at h1
+  have hr : 0 < r := by linarith
+  set c := (p ^ 2 + q ^ 2 - r ^ 2) / (2 * p * q) with hc
+  have c1 : -1 < c := by
+    rw [hc, lt_div_iff₀ (by positivity)]
+    nlinarith [mul_pos (show 0 < p + q - r by linarith) (show 0 < p + q + r by linarith)]
+  have c2 : c < 1 := by
+    rw [hc, div_lt_iff₀ (by positivity)]
+    nlinarith [mul_pos (show 0 < r - p + q by linarith) (show 0 < r + p - q by linarith)]
+  rw [hF]
+  refine Triangle.half_angle p q r _ hp hq (Real.arccos_pos.2 c2)
+    (lt_of_le_of_ne (Real.arccos_le_pi c) fun h => by rw [Real.arccos_eq_pi] at h; linarith) ?_
+  rw [Real.cos_arccos c1.le c2.le, hc]
+  field_simp
+  ring
+
+/-- Multiply every side by the same positive number: the angles stay and the area grows by its square. The
+program does this with a power of two before it starts, and undoes it at the end. -/
+theorem Triangle.scale (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K c : ℝ) (hc : 0 < c) (h : T s α K) :
+    T (fun l => c * s l) α (c ^ 2 * K) := by
+  obtain ⟨α', K', h'⟩ := Triangle.from_sides T hT (fun l => c * s l) (fun i j k hij hjk hki => by
+    have := Triangle.inequality T hT s α K h i j k hij hjk hki
+    change c * s i < c * s j + c * s k
+    rw [← mul_add]; exact mul_lt_mul_of_pos_left this hc)
+  have ha : α' = α := by
+    have d : ∀ l : Fin 3, l ≠ l + 1 ∧ l + 1 ≠ l + 2 ∧ l + 2 ≠ l := by decide
+    funext l
+    obtain ⟨-, p2, p3, -, p5, -⟩ := Triangle.laws T hT _ α K h l _ _ (d l).1 (d l).2.1 (d l).2.2
+    obtain ⟨-, q2, q3, -, q5, -⟩ := Triangle.laws T hT _ α' K' h' l _ _ (d l).1 (d l).2.1 (d l).2.2
+    have b := (Triangle.laws T hT _ α K h _ _ _ (d l).2.1 (d l).2.2 (d l).1).1
+    have e := (Triangle.laws T hT _ α K h _ _ _ (d l).2.2 (d l).1 (d l).2.1).1
+    apply Real.injOn_cos ⟨q2.le, q3.le⟩ ⟨p2.le, p3.le⟩
+    have : c ^ 2 * (2 * s (l + 1) * s (l + 2)) ≠ 0 := by positivity
+    apply mul_left_cancel₀ this
+    linear_combination q5 - c ^ 2 * p5
+  have hK : K' = c ^ 2 * K := by
+    rw [(Triangle.laws T hT _ α' K' h' 0 1 2 (by decide) (by decide) (by decide)).2.2.2.2.2.2,
+      (Triangle.laws T hT _ α K h 0 1 2 (by decide) (by decide) (by decide)).2.2.2.2.2.2, ha]
+    ring
+  rw [← ha, ← hK]; exact h'
+
+/-- Why one side at least must be given: with the same three angles there is always another triangle, with every
+side different. -/
+theorem Triangle.angles_alone (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) : ∃ s' K', T s' α K' ∧ ∀ i, s' i ≠ s i := by
+  refine ⟨_, _, Triangle.scale T hT s α K 2 two_pos h, fun i => ?_⟩
+  have d : ∀ l : Fin 3, l ≠ l + 1 ∧ l + 1 ≠ l + 2 ∧ l + 2 ≠ l := by decide
+  have := (Triangle.laws T hT _ α K h i _ _ (d i).1 (d i).2.1 (d i).2.2).1
+  change 2 * s i ≠ s i
+  intro h; linarith
+
+/-- The function `_close_angles` replaces the larger of two angles by π minus the two others. In a triangle this
+changes nothing; it only acts on rounded numbers. -/
+theorem Triangle.closed_angles (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    (if max (α j) (α k) < Real.pi / 4 then (α j, α k)
+      else if α k ≤ α j then ((Real.pi - α i) - α k, α k)
+      else (α j, (Real.pi - α i) - α j)) = (α j, α k) := by
+  have := (Triangle.laws T hT s α K h i j k hij hjk hki).2.2.2.1
+  split_ifs
+  · rfl
+  · rw [← this]; congr 1; ring
+  · rw [← this]; congr 1; ring
+
+/-- What the program's tolerance does, for a positive `y` and an angle `θ` below π / 2. When `x` differs from
+the height `y sin θ` by at most `m`, the program answers with the third side `y cos θ` and a right angle
+opposite `y`. This is a true triangle for the given `y` and `θ`, whose side opposite `θ` differs from the given
+`x` by at most `m`. -/
+theorem Triangle.near_tangent (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i)
+    (x y θ m : ℝ) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi / 2)
+    (hm : |x - y * Real.sin θ| ≤ m) :
+    ∃ s α K, T s α K ∧ |x - s i| ≤ m ∧ s j = y ∧ s k = y * Real.cos θ ∧ α i = θ ∧ α j = Real.pi / 2 ∧
+      K = 1 / 2 * y * (y * Real.cos θ) * Real.sin θ := by
+  have hc := Real.cos_pos_of_mem_Ioo (x := θ) ⟨by linarith, hπ⟩
+  have hs := Real.sin_pos_of_pos_of_lt_pi h0 (by linarith)
+  obtain ⟨s, α, K, h, e1, e2, e3⟩ := Triangle.drawn T hT j k i hjk hki hij y (y * Real.cos θ) θ hy
+    (by positivity) h0 (by linarith)
+  obtain ⟨p1, -, -, -, p5, -⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+  have hK := (Triangle.laws T hT s α K h j k i hjk hki hij).2.2.2.2.2.2
+  have hj := Triangle.opposite_angle T hT s α K h j k i hjk hki hij
+  rw [e1, e2, e3] at p5 hK hj
+  have hi : s i = y * Real.sin θ := by
+    rw [← sq_eq_sq₀ p1.le (by positivity), p5]
+    linear_combination -y ^ 2 * Real.sin_sq_add_cos_sq θ
+  refine ⟨s, α, K, h, by rwa [hi], e1, e2, e3, ?_, hK⟩
+  rw [hj, sub_self]
+  have := Triangle.direction (y * Real.sin θ) (Real.pi / 2) (by positivity) (by linarith) (by linarith)
+  simpa using this
+
+/-- The corners that both drawings use: A at the origin, B at `(c, 0)`, C at `(b cos A, b sin A)`, which lies
+above the line AB. Their distances are the three sides. -/
+theorem Triangle.frame (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
+    0 < s j * Real.sin (α i) ∧
+      dist (⟨0, 0⟩ : ℂ) ⟨s k, 0⟩ = s k ∧
+      dist (⟨0, 0⟩ : ℂ) ⟨s j * Real.cos (α i), s j * Real.sin (α i)⟩ = s j ∧
+      dist (⟨s k, 0⟩ : ℂ) ⟨s j * Real.cos (α i), s j * Real.sin (α i)⟩ = s i := by
+  obtain ⟨p1, p2, p3, -, p5, -⟩ := Triangle.laws T hT s α K h i j k hij hjk hki
+  obtain ⟨q1, -⟩ := Triangle.laws T hT s α K h j k i hjk hki hij
+  obtain ⟨r1, -⟩ := Triangle.laws T hT s α K h k i j hki hij hjk
+  have hs := Real.sin_pos_of_pos_of_lt_pi p2 p3
+  have hsc := Real.sin_sq_add_cos_sq (α i)
+  simp only [Complex.dist_eq_re_im]
+  refine ⟨by positivity, ?_, ?_, ?_⟩
+  · refine (congrArg Real.sqrt ?_).trans (Real.sqrt_sq r1.le); ring
+  · refine (congrArg Real.sqrt ?_).trans (Real.sqrt_sq q1.le); linear_combination s j ^ 2 * hsc
+  · refine (congrArg Real.sqrt ?_).trans (Real.sqrt_sq p1.le); linear_combination s j ^ 2 * hsc - p5
+
+/-- The braille drawing stays inside. The canvas has `w` by `h` characters, at least 6 by 3, and each holds 2 by
+4 dots. The corners are `(0, 0)`, `(c, 0)` and `(u, v)` with positive `c` and `v`, scaled and centred as in the
+function `_project`; `R` is any rounding to a nearest whole number. Then each corner has a dot column from 2 to
+`2 w - 3` and a dot row from 4 to `4 h - 5`. So one character is free on each side for a label. -/
+theorem Triangle.fits (c u v z l t x0 X : ℝ) (w h : ℤ) (R : ℝ → ℤ) (hc : 0 < c) (hv : 0 < v)
+    (hw : 6 ≤ w) (hh : 3 ≤ h) (hR : ∀ x, |(R x : ℝ) - x| ≤ 1 / 2)
+    (hx : x0 = min 0 (min c u)) (hX : X = max 0 (max c u) - x0)
+    (hz : z = min ((2 * w - 5) / X) ((4 * h - 9) / v))
+    (hl : l = 2 + ((2 * w - 5) - X * z) / 2) (ht : t = 4 + ((4 * h - 9) - v * z) / 2) :
+    ∀ p ∈ [((0 : ℝ), (0 : ℝ)), (c, 0), (u, v)],
+      2 ≤ R (l + (p.1 - x0) * z) ∧ R (l + (p.1 - x0) * z) ≤ 2 * w - 3 ∧
+        4 ≤ R (t + (v - p.2) * z) ∧ R (t + (v - p.2) * z) ≤ 4 * h - 5 := by
+  have hw' : (6 : ℝ) ≤ w := by exact_mod_cast hw
+  have hh' : (3 : ℝ) ≤ h := by exact_mod_cast hh
+  have a1 : x0 ≤ 0 := hx ▸ min_le_left _ _
+  have a2 : x0 ≤ c := hx ▸ (min_le_right _ _).trans (min_le_left _ _)
+  have a3 : x0 ≤ u := hx ▸ (min_le_right _ _).trans (min_le_right _ _)
+  have b1 : 0 ≤ X + x0 := by rw [hX]; linarith [le_max_left 0 (max c u)]
+  have b2 : c ≤ X + x0 := by rw [hX]; linarith [(le_max_left c u).trans (le_max_right 0 _)]
+  have b3 : u ≤ X + x0 := by rw [hX]; linarith [(le_max_right c u).trans (le_max_right 0 _)]
+  have hX0 : 0 < X := by linarith
+  have hz0 : 0 < z := by
+    rw [hz]; exact lt_min (div_pos (by linarith) hX0) (div_pos (by linarith) hv)
+  have z1 : X * z ≤ 2 * w - 5 := by
+    have := mul_le_mul_of_nonneg_left (hz ▸ min_le_left _ _ : z ≤ (2 * w - 5) / X) hX0.le
+    rwa [mul_div_cancel₀ _ hX0.ne'] at this
+  have z2 : v * z ≤ 4 * h - 9 := by
+    have := mul_le_mul_of_nonneg_left (hz ▸ min_le_right _ _ : z ≤ (4 * h - 9) / v) hv.le
+    rwa [mul_div_cancel₀ _ hv.ne'] at this
+  have rd : ∀ (x : ℝ) (a b : ℤ), (a : ℝ) ≤ x → x ≤ b → a ≤ R x ∧ R x ≤ b := by
+    intro x a b h1 h2
+    have := abs_le.1 (hR x)
+    constructor
+    · have : (a : ℝ) < R x + 1 := by linarith
+      exact Int.lt_add_one_iff.1 (by exact_mod_cast this)
+    · have : (R x : ℝ) < b + 1 := by linarith
+      exact Int.lt_add_one_iff.1 (by exact_mod_cast this)
+  have key : ∀ p q : ℝ, x0 ≤ p → p ≤ X + x0 → 0 ≤ q → q ≤ v →
+      2 ≤ R (l + (p - x0) * z) ∧ R (l + (p - x0) * z) ≤ 2 * w - 3 ∧
+        4 ≤ R (t + (v - q) * z) ∧ R (t + (v - q) * z) ≤ 4 * h - 5 := by
+    intro p q h1 h2 h3 h4
+    have i1 := mul_nonneg (sub_nonneg.2 h1) hz0.le
+    have i2 : (p - x0) * z ≤ X * z := mul_le_mul_of_nonneg_right (by linarith) hz0.le
+    have i3 := mul_nonneg (sub_nonneg.2 h4) hz0.le
+    have i4 : (v - q) * z ≤ v * z := mul_le_mul_of_nonneg_right (by linarith) hz0.le
+    have r1 := rd (l + (p - x0) * z) 2 (2 * w - 3) (by push_cast; linarith) (by push_cast; linarith)
+    have r2 := rd (t + (v - q) * z) 4 (4 * h - 5) (by push_cast; linarith) (by push_cast; linarith)
+    exact ⟨r1.1, r1.2, r2.1, r2.2⟩
+  intro p hp
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl | rfl
+  · exact key _ _ a1 b1 le_rfl hv.le
+  · exact key _ _ a2 b2 le_rfl hv.le
+  · exact key _ _ a3 b3 hv.le le_rfl
+
+/-- How the function `_bresenham` moves. `q n` holds the column, the row and the running error after `n` passes
+of its loop. After `n` passes it has made `i` steps across and `j` steps down or up, `n` of them in the longer
+direction, and the running error is given by `i` and `j`. -/
+theorem Triangle.line_steps (x0 y0 x1 y1 : ℤ) (q : ℕ → ℤ × ℤ × ℤ) (h0 : q 0 = (x0, y0, |x1 - x0| + -|y1 - y0|))
+    (hq : ∀ n, q (n + 1) =
+      (if -|y1 - y0| ≤ 2 * (q n).2.2 then (q n).1 + (if x1 - x0 < 0 then -1 else 1) else (q n).1,
+        if 2 * (q n).2.2 ≤ |x1 - x0| then (q n).2.1 + (if y1 - y0 < 0 then -1 else 1) else (q n).2.1,
+        (q n).2.2 + (if -|y1 - y0| ≤ 2 * (q n).2.2 then -|y1 - y0| else 0) +
+          (if 2 * (q n).2.2 ≤ |x1 - x0| then |x1 - x0| else 0))) (n : ℕ) :
+    ∃ i j : ℤ, 0 ≤ i ∧ 0 ≤ j ∧ max i j = n ∧
+      (q n).1 = x0 + i * (if x1 - x0 < 0 then -1 else 1) ∧
+      (q n).2.1 = y0 + j * (if y1 - y0 < 0 then -1 else 1) ∧
+      (q n).2.2 = (j + 1) * |x1 - x0| - (i + 1) * |y1 - y0| ∧
+      (|y1 - y0| ≤ |x1 - x0| → i = n) ∧ (|x1 - x0| ≤ |y1 - y0| → j = n) ∧
+      2 * |i * (|y1 - y0|) - j * (|x1 - x0|)| ≤ max |x1 - x0| |y1 - y0| := by
+  have ha := abs_nonneg (x1 - x0)
+  have hb := abs_nonneg (y1 - y0)
+  generalize |x1 - x0| = a at *
+  generalize |y1 - y0| = b at *
+  induction n with
+  | zero => exact ⟨0, 0, le_rfl, le_rfl, by simp, by simp [h0], by simp [h0], by simp [h0]; ring, by simp, by simp,
+      by simp [ha]⟩
+  | succ n ih =>
+    obtain ⟨i, j, hi, hj, hm, e1, e2, e3, c1, c2, e4⟩ := ih
+    have h4 := abs_le.1 (show |i * b - j * a| ≤ max a b / 2 by omega)
+    rw [hq, e1, e2, e3]
+    have s1 : (i + 1) * b = i * b + b := by ring
+    have s2 : (j + 1) * a = j * a + a := by ring
+    rw [s1, s2]
+    have l1 : ∀ m : ℤ, (if m < 0 then (-1 : ℤ) else 1) = if m < 0 then -1 else 1 := fun _ => rfl
+    have ht : ((n + 1 : ℕ) : ℤ) = n + 1 := by push_cast; ring
+    rw [ht]
+    by_cases d1 : -b ≤ 2 * (j * a + a - (i * b + b)) <;> by_cases d2 : 2 * (j * a + a - (i * b + b)) ≤ a <;>
+      simp only [d1, d2, ite_true, ite_false]
+    · refine ⟨i + 1, j + 1, by omega, by omega, by omega, by ring, by ring, by ring, by omega, by omega, ?_⟩
+      have : |(i + 1) * b - (j + 1) * a| ≤ max a b / 2 := by rw [s1, s2, abs_le]; omega
+      omega
+    · refine ⟨i + 1, j, by omega, by omega, by omega, by ring, by ring, by ring, by omega, by omega, ?_⟩
+      have : |(i + 1) * b - j * a| ≤ max a b / 2 := by rw [s1, abs_le]; omega
+      omega
+    · refine ⟨i, j + 1, by omega, by omega, by omega, by ring, by ring, by ring, by omega, by omega, ?_⟩
+      have : |i * b - (j + 1) * a| ≤ max a b / 2 := by rw [s2, abs_le]; omega
+      omega
+    · omega
+
+/-- The arithmetic behind the end of the line. A line goes `a` across and `b` down. After `n` passes with `i`
+and `j` steps, close to the line, neither has gone too far, and both are complete exactly after as many passes
+as the longer of `a` and `b`. -/
+theorem Triangle.line_end (a b i j n : ℤ) (ha : 0 ≤ a) (hb : 0 ≤ b) (hi : 0 ≤ i) (hj : 0 ≤ j)
+    (hm : max i j = n) (c1 : b ≤ a → i = n) (c2 : a ≤ b → j = n) (h : 2 * |i * b - j * a| ≤ max a b) :
+    (n ≤ max a b → i ≤ a ∧ j ≤ b) ∧ (i = a ∧ j = b ↔ n = max a b) := by
+  have h4 := abs_le.1 (show |i * b - j * a| ≤ max a b / 2 by omega)
+  have main : ∀ a b i j : ℤ, 0 ≤ a → 0 ≤ b → 0 ≤ i → 0 ≤ j → b ≤ a → max i j = i →
+      -(a / 2) ≤ i * b - j * a → i * b - j * a ≤ a / 2 → i ≤ a → j ≤ b ∧ (i = a → j = b) := by
+    intro a b i j ha hb hi hj hab hij h1 h2 hia
+    rcases ha.eq_or_lt with h0 | h0
+    · omega
+    constructor
+    · by_contra hc
+      have p1 := mul_le_mul_of_nonneg_right (show b + 1 ≤ j by omega) ha
+      have p2 := mul_le_mul_of_nonneg_right hia hb
+      have p3 : (b + 1) * a = a * b + a := by ring
+      omega
+    · rintro rfl
+      by_contra hc
+      rcases lt_or_gt_of_ne hc with hc | hc
+      · have p1 := mul_le_mul_of_nonneg_right (show j + 1 ≤ b by omega) ha
+        have p3 : (j + 1) * i = j * i + i := by ring
+        have p4 : b * i = i * b := by ring
+        omega
+      · have p1 := mul_le_mul_of_nonneg_right (show b + 1 ≤ j by omega) ha
+        have p3 : (b + 1) * i = i * b + i := by ring
+        omega
+  rcases le_total b a with hab | hab
+  · have hin := c1 hab
+    rw [max_eq_left hab] at h4 ⊢
+    have M := main a b i j ha hb hi hj hab (by omega) h4.1 h4.2
+    omega
+  · have hjn := c2 hab
+    rw [max_eq_right hab] at h4 ⊢
+    have M := main b a j i hb ha hj hi hab (by omega) (by omega) (by omega)
+    omega
+
+/-- The function `_bresenham`, which draws each edge with whole numbers only. `q n` holds the column, the row
+and the running error after `n` passes of its loop, and the function returns the dots `q 0`, `q 1` and so on up
+to the first that is the end `(x1, y1)`. That happens after exactly as many passes as the longer of the two
+distances, so the loop ends. Up to then the dot after `n` passes is `n` away from the start in the longer
+direction, lies between the two ends across and down, and is at most half a dot away from the true line,
+measured in the shorter direction. (When the line passes midway between two dots, the theorem allows either.) -/
+theorem Triangle.line (x0 y0 x1 y1 : ℤ) (q : ℕ → ℤ × ℤ × ℤ) (h0 : q 0 = (x0, y0, |x1 - x0| + -|y1 - y0|))
+    (hq : ∀ n, q (n + 1) =
+      (if -|y1 - y0| ≤ 2 * (q n).2.2 then (q n).1 + (if x1 - x0 < 0 then -1 else 1) else (q n).1,
+        if 2 * (q n).2.2 ≤ |x1 - x0| then (q n).2.1 + (if y1 - y0 < 0 then -1 else 1) else (q n).2.1,
+        (q n).2.2 + (if -|y1 - y0| ≤ 2 * (q n).2.2 then -|y1 - y0| else 0) +
+          (if 2 * (q n).2.2 ≤ |x1 - x0| then |x1 - x0| else 0))) (n : ℕ) :
+    (((q n).1, (q n).2.1) = (x1, y1) ↔ (n : ℤ) = max |x1 - x0| |y1 - y0|) ∧
+      (n ≤ max |x1 - x0| |y1 - y0| →
+        max |(q n).1 - x0| |(q n).2.1 - y0| = n ∧
+        min x0 x1 ≤ (q n).1 ∧ (q n).1 ≤ max x0 x1 ∧ min y0 y1 ≤ (q n).2.1 ∧ (q n).2.1 ≤ max y0 y1 ∧
+        2 * |((q n).1 - x0) * (y1 - y0) - ((q n).2.1 - y0) * (x1 - x0)| ≤ max |x1 - x0| |y1 - y0|) := by
+  obtain ⟨i, j, hi, hj, hm, e1, e2, -, c1, c2, e4⟩ := Triangle.line_steps x0 y0 x1 y1 q h0 hq n
+  obtain ⟨b1, b2⟩ := Triangle.line_end |x1 - x0| |y1 - y0| i j n (abs_nonneg _) (abs_nonneg _) hi hj hm c1 c2 e4
+  rw [e1, e2, Prod.mk.injEq, ← b2]
+  have hx : x1 - x0 = |x1 - x0| * (if x1 - x0 < 0 then -1 else 1) := by
+    split_ifs with h
+    · rw [abs_of_neg h]; ring
+    · rw [abs_of_nonneg (not_lt.1 h)]; ring
+  have hy : y1 - y0 = |y1 - y0| * (if y1 - y0 < 0 then -1 else 1) := by
+    split_ifs with h
+    · rw [abs_of_neg h]; ring
+    · rw [abs_of_nonneg (not_lt.1 h)]; ring
+  generalize |x1 - x0| = a at *
+  generalize |y1 - y0| = b at *
+  have hsx : (if x1 - x0 < 0 then (-1 : ℤ) else 1) = 1 ∨ (if x1 - x0 < 0 then (-1 : ℤ) else 1) = -1 := by
+    split_ifs <;> simp
+  have hsy : (if y1 - y0 < 0 then (-1 : ℤ) else 1) = 1 ∨ (if y1 - y0 < 0 then (-1 : ℤ) else 1) = -1 := by
+    split_ifs <;> simp
+  generalize (if x1 - x0 < 0 then (-1 : ℤ) else 1) = sx at *
+  generalize (if y1 - y0 < 0 then (-1 : ℤ) else 1) = sy at *
+  refine ⟨by rcases hsx with rfl | rfl <;> rcases hsy with rfl | rfl <;> omega, fun hn => ?_⟩
+  obtain ⟨d1, d2⟩ := b1 hn
+  have e : (x0 + i * sx - x0) * (y1 - y0) - (y0 + j * sy - y0) * (x1 - x0) = (sx * sy) * (i * b - j * a) := by
+    rw [hx, hy]; ring
+  rw [e, abs_mul, show |sx * sy| = 1 by rcases hsx with rfl | rfl <;> rcases hsy with rfl | rfl <;> rfl, one_mul]
+  refine ⟨?_, ?_, ?_, ?_, ?_, e4⟩
+  · rw [show x0 + i * sx - x0 = i * sx by ring, show y0 + j * sy - y0 = j * sy by ring, abs_mul, abs_mul,
+      abs_of_nonneg hi, abs_of_nonneg hj, show |sx| = 1 by rcases hsx with rfl | rfl <;> rfl,
+      show |sy| = 1 by rcases hsy with rfl | rfl <;> rfl, mul_one, mul_one, hm]
+  all_goals rcases hsx with rfl | rfl <;> rcases hsy with rfl | rfl <;> omega
+
+/-- The program's first example: the sides 3, 4 and 5 have the area 6, a right angle opposite 5, and the angles
+2 atan(1/3) and 2 atan(1/2). -/
+theorem Triangle.three_four_five (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P))) :
+    T ![3, 4, 5] ![2 * Real.arctan (1 / 3), 2 * Real.arctan (1 / 2), Real.pi / 2] 6 := by
+  obtain ⟨α, K, h⟩ := Triangle.from_sides T hT ![3, 4, 5] (by
+    intro i j k hij hjk hki
+    fin_cases i <;> fin_cases j <;> fin_cases k <;> simp at hij hjk hki ⊢ <;> norm_num)
+  have hK := Triangle.heron T hT _ α K h 2 1 0 (by decide) (by decide) (by decide)
+  have hf := ((Triangle.three_sides T hT _ (fun _ _ _ => rfl) _ α K 0 1 2 (by decide) (by decide)
+    (by decide)).1 h).1
+  have h0 := (hf 1 2 0 (by decide) (by decide) (by decide)).2
+  have h1 := (hf 0 2 1 (by decide) (by decide) (by decide)).2
+  have h2 := (hf 0 1 2 (by decide) (by decide) (by decide)).2
+  have r3 : √(1 / 9 : ℝ) = 1 / 3 := by
+    rw [show (1 / 9 : ℝ) = (1 / 3) ^ 2 by norm_num]; exact Real.sqrt_sq (by norm_num)
+  have r2 : √(1 / 4 : ℝ) = 1 / 2 := by
+    rw [show (1 / 4 : ℝ) = (1 / 2) ^ 2 by norm_num]; exact Real.sqrt_sq (by norm_num)
+  have r24 : √(576 : ℝ) = 24 := by
+    rw [show (576 : ℝ) = 24 ^ 2 by norm_num]; exact Real.sqrt_sq (by norm_num)
+  have e0 : α 0 = 2 * Real.arctan (1 / 3) := by rw [h0, ← r3]; norm_num
+  have e1 : α 1 = 2 * Real.arctan (1 / 2) := by rw [h1, ← r2]; norm_num
+  have e2 : α 2 = Real.pi / 2 := by
+    rw [h2]; norm_num; ring
+  have eK : K = 6 := by
+    rw [hK]; norm_num [r24]
+  have : α = ![2 * Real.arctan (1 / 3), 2 * Real.arctan (1 / 2), Real.pi / 2] := by
+    funext l; fin_cases l <;> assumption
+  rw [← this, ← eK]; exact h
+
+/-- The tree across the river in the README: with a right angle, an angle of 60 degrees and 40 metres between
+them, the distance is 40 √3, which is 69.3 to one decimal. -/
+theorem Triangle.river (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P))) :
+    (∃ s α K, T s α K ∧ α 0 = Real.pi / 2 ∧ α 1 = Real.pi / 3 ∧ s 2 = 40) ∧
+      (∀ s α K, T s α K → α 0 = Real.pi / 2 → α 1 = Real.pi / 3 → s 2 = 40 → s 1 = 40 * √3) ∧
+      |40 * √3 - 69.3| < 0.05 := by
+  have hpi := Real.pi_pos
+  have h6 : Real.pi - (Real.pi / 2 + Real.pi / 3) = Real.pi / 6 := by ring
+  refine ⟨?_, ?_, ?_⟩
+  · obtain ⟨s, α, K, h, e1, e2, e3, e4⟩ := Triangle.with_angles T hT 0 1 2 (by decide) (by decide) (by decide)
+      (Real.pi / 2) (Real.pi / 3) 80 (by positivity) (by positivity) (by linarith) (by norm_num)
+    exact ⟨s, α, K, h, e1, e2, by rw [e4, e3, h6, Real.sin_pi_div_six]; norm_num⟩
+  · intro s α K h e0 e1 e2
+    obtain ⟨-, -, -, p4, -, p6, -⟩ := Triangle.laws T hT s α K h 1 2 0 (by decide) (by decide) (by decide)
+    have e3 : α 2 = Real.pi / 6 := by rw [e0, e1] at p4; linarith
+    rw [e3, e1, e2, Real.sin_pi_div_six, Real.sin_pi_div_three] at p6
+    linarith
+  · have h1 : √3 < 1.7328 := (Real.sqrt_lt' (by norm_num)).2 (by norm_num)
+    have h2 : 1.732 < √3 := Real.lt_sqrt_of_sq_lt (by norm_num)
+    rw [abs_lt]; constructor <;> linarith
+
+/-- The README's example with two answers: the sides 6 and 8 and an angle of 30 degrees opposite the 6. The
+third side is 4√3 + 2√5 or 4√3 - 2√5, each belongs to a triangle with twice that number as its area, these are
+11.4003 and 2.4561 to four decimals, and their product is 28. -/
+theorem Triangle.six_eight (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P))) :
+    (∀ z, (∃ s α K, T s α K ∧ s 0 = 6 ∧ s 1 = 8 ∧ α 0 = Real.pi / 6 ∧ s 2 = z ∧ K = 2 * z) ↔
+      z = 4 * √3 + 2 * √5 ∨ z = 4 * √3 - 2 * √5) ∧
+      |4 * √3 + 2 * √5 - 11.4003| < 0.00005 ∧ |4 * √3 - 2 * √5 - 2.4561| < 0.00005 ∧
+      (4 * √3 + 2 * √5) * (4 * √3 - 2 * √5) = 28 := by
+  have hpi := Real.pi_pos
+  have t3 : √3 ^ 2 = 3 := Real.sq_sqrt (by norm_num)
+  have t5 : √5 ^ 2 = 5 := Real.sq_sqrt (by norm_num)
+  have h1 : √3 < 1.732051 := (Real.sqrt_lt' (by norm_num)).2 (by norm_num)
+  have h2 : 1.73205 < √3 := Real.lt_sqrt_of_sq_lt (by norm_num)
+  have h3 : √5 < 2.236069 := (Real.sqrt_lt' (by norm_num)).2 (by norm_num)
+  have h4 : 2.236067 < √5 := Real.lt_sqrt_of_sq_lt (by norm_num)
+  refine ⟨fun z => ⟨?_, fun hz => ?_⟩, ?_, ?_, by linear_combination 16 * t3 - 4 * t5⟩
+  · rintro ⟨s, α, K, h, e0, e1, e2, e3, -⟩
+    have p5 := (Triangle.laws T hT s α K h 0 1 2 (by decide) (by decide) (by decide)).2.2.2.2.1
+    rw [e0, e1, e2, e3, Real.cos_pi_div_six] at p5
+    have : (z - (4 * √3 + 2 * √5)) * (z - (4 * √3 - 2 * √5)) = 0 := by
+      linear_combination -p5 + 16 * t3 - 4 * t5
+    rcases mul_eq_zero.1 this with h | h
+    · exact Or.inl (by linarith)
+    · exact Or.inr (by linarith)
+  · have hz0 : 0 < z := by rcases hz with rfl | rfl <;> linarith
+    have hq : (6 : ℝ) ^ 2 = 8 ^ 2 + z ^ 2 - 2 * 8 * z * (√3 / 2) := by
+      rcases hz with rfl | rfl
+      · linear_combination 16 * t3 - 4 * t5
+      · linear_combination 16 * t3 - 4 * t5
+    obtain ⟨s, α, K, h, e1, e2, e0⟩ := Triangle.drawn T hT 1 2 0 (by decide) (by decide) (by decide) 8 z
+      (Real.pi / 6) (by norm_num) hz0 (by positivity) (by linarith)
+    obtain ⟨p1, -, -, -, p5, -⟩ := Triangle.laws T hT s α K h 0 1 2 (by decide) (by decide) (by decide)
+    have hK := (Triangle.laws T hT s α K h 1 2 0 (by decide) (by decide) (by decide)).2.2.2.2.2.2
+    rw [e1, e2, e0, Real.cos_pi_div_six, ← hq] at p5
+    rw [e1, e2, e0, Real.sin_pi_div_six] at hK
+    exact ⟨s, α, K, h, (sq_eq_sq₀ p1.le (by norm_num)).1 p5, e1, e0, e2, by rw [hK]; ring⟩
+  · rw [abs_lt]; constructor <;> linarith
+  · rw [abs_lt]; constructor <;> linarith
+
+/-- The three refusals quoted on the reference page: the sides 1, 1 and 3; the sides 1 and 3 with 80 degrees
+opposite the 1; the sides 1 and 2 with a right angle opposite the 1. -/
+theorem Triangle.no_triangle (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (s α : Fin 3 → ℝ) (K : ℝ) (h : T s α K) :
+    ¬ (s 0 = 1 ∧ s 1 = 1 ∧ s 2 = 3) ∧
+      ¬ (s 0 = 1 ∧ s 1 = 3 ∧ α 0 = 80 * (Real.pi / 180)) ∧
+      ¬ (s 0 = 1 ∧ s 1 = 2 ∧ α 0 = Real.pi / 2) := by
+  have hpi := Real.pi_pos
+  obtain ⟨-, -, -, -, p5, -⟩ := Triangle.laws T hT s α K h 0 1 2 (by decide) (by decide) (by decide)
+  refine ⟨?_, ?_, ?_⟩
+  · rintro ⟨e0, e1, e2⟩
+    have := Triangle.inequality T hT s α K h 2 0 1 (by decide) (by decide) (by decide)
+    rw [e0, e1, e2] at this; norm_num at this
+  · rintro ⟨e0, e1, e2⟩
+    rw [e0, e1, e2] at p5
+    have h1 : 1 / 2 < Real.sin (80 * (Real.pi / 180)) := by
+      rw [← Real.sin_pi_div_six]
+      exact Real.sin_lt_sin_of_lt_of_le_pi_div_two (by linarith) (by linarith) (by linarith)
+    have h2 := Real.sin_sq_add_cos_sq (80 * (Real.pi / 180))
+    nlinarith [sq_nonneg (s 2 - 3 * Real.cos (80 * (Real.pi / 180)))]
+  · rintro ⟨e0, e1, e2⟩
+    rw [e0, e1, e2, Real.cos_pi_div_two] at p5
+    nlinarith [sq_nonneg (s 2)]
+
+/-- Why `Triangle.two_sides` has its conditions. If a side is not positive, or the angle is not between 0 and π,
+the formulas still give numbers, but no triangle has them. -/
+theorem Triangle.two_sides_needed (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) (x y θ : ℝ)
+    (hn : ¬ (0 < x ∧ 0 < y ∧ 0 < θ ∧ θ < Real.pi)) :
+    ∃ s α K, s i = x ∧ s j = y ∧ α k = θ ∧
+      s k = √((s i - s j) ^ 2 + (2 * √(s i * s j) * Real.sin (α k / 2)) ^ 2) ∧
+      α i = Complex.arg ⟨(s j - s i) + 2 * s i * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s i * Real.sin (α k)⟩ ∧
+      α j = Complex.arg ⟨(s i - s j) + 2 * s j * Real.sin (α k / 2) * Real.sin (α k / 2),
+        s j * Real.sin (α k)⟩ ∧
+      K = 1 / 2 * s i * s j * Real.sin (α k) ∧ ¬ T s α K := by
+  refine ⟨fun l => if l = i then x else if l = j then y else
+      √((x - y) ^ 2 + (2 * √(x * y) * Real.sin (θ / 2)) ^ 2),
+    fun l => if l = k then θ else if l = i then
+      Complex.arg ⟨(y - x) + 2 * x * Real.sin (θ / 2) * Real.sin (θ / 2), x * Real.sin θ⟩ else
+      Complex.arg ⟨(x - y) + 2 * y * Real.sin (θ / 2) * Real.sin (θ / 2), y * Real.sin θ⟩,
+    1 / 2 * x * y * Real.sin θ, ?_⟩
+  simp only [hij, hij.symm, hjk, hjk.symm, hki, hki.symm, ite_true, ite_false, true_and]
+  intro h
+  have p1 := (Triangle.laws T hT _ _ _ h i j k hij hjk hki).1
+  have q1 := (Triangle.laws T hT _ _ _ h j k i hjk hki hij).1
+  obtain ⟨-, r2, r3, -⟩ := Triangle.laws T hT _ _ _ h k i j hki hij hjk
+  simp only [hij.symm, ite_true, ite_false] at p1 q1 r2 r3
+  exact hn ⟨p1, q1, r2, r3⟩
+
+/-- Why `Triangle.two_angles` has its conditions. If one of them fails, the formulas still give numbers, but no
+triangle has them. -/
+theorem Triangle.two_angles_needed (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (u v t : Fin 3) (huv : u ≠ v) (hvt : v ≠ t) (htu : t ≠ u)
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) (x a b : ℝ)
+    (hn : ¬ (0 < x ∧ 0 < a ∧ 0 < b ∧ a + b < Real.pi)) :
+    ∃ s α S : Fin 3 → ℝ, ∃ K, s i = x ∧ α u = a ∧ α v = b ∧
+      (∀ l, S l = if l = t then Real.sin (min (α u + α v) (Real.pi - (α u + α v)))
+        else Real.sin (α l)) ∧
+      α t = Real.pi - (α u + α v) ∧ (∀ l, l ≠ i → s l = s i / S i * S l) ∧
+      K = 1 / 2 * s i * s j * S k ∧ ¬ T s α K := by
+  let α : Fin 3 → ℝ := fun l => if l = u then a else if l = v then b else Real.pi - (a + b)
+  have hu : α u = a := by simp [α]
+  have hv : α v = b := by simp [α, huv.symm]
+  have ht : α t = Real.pi - (a + b) := by simp [α, htu, hvt.symm]
+  let S : Fin 3 → ℝ := fun l => if l = t then Real.sin (min (α u + α v) (Real.pi - (α u + α v)))
+    else Real.sin (α l)
+  let s : Fin 3 → ℝ := fun l => if l = i then x else x / S i * S l
+  have hi : s i = x := by simp [s]
+  refine ⟨s, α, S, _, hi, hu, hv, fun l => rfl, by rw [ht, hu, hv], fun l hl => ?_, rfl, fun h => ?_⟩
+  · rw [hi]; simp [s, hl]
+  · have p1 := (Triangle.laws T hT _ _ _ h i j k hij hjk hki).1
+    obtain ⟨-, q2, -⟩ := Triangle.laws T hT _ _ _ h u v t huv hvt htu
+    obtain ⟨-, r2, -⟩ := Triangle.laws T hT _ _ _ h v t u hvt htu huv
+    obtain ⟨-, w2, -⟩ := Triangle.laws T hT _ _ _ h t u v htu huv hvt
+    rw [hi] at p1; rw [hu] at q2; rw [hv] at r2; rw [ht] at w2
+    exact hn ⟨p1, q2, r2, by linarith⟩
+
+/-- Why `Triangle.ambiguous` and `Triangle.how_many` have their conditions. For `y = 0`, for the angle 0 and for
+the angle π there is an example in which the list is not empty and the table does not say 0, though there is no
+such triangle. -/
+theorem Triangle.ambiguous_needed (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
+    (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+      (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+        s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+      K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
+    (i j k : Fin 3) (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i)
+    (x y θ h r : ℝ) (L : List (ℝ × ℝ))
+    (hp : (x, y, θ) = (1, 0, Real.pi / 3) ∨ (x, y, θ) = (1, 2, 0) ∨ (x, y, θ) = (2, 1, Real.pi))
+    (hh : h = y * Real.sin θ) (hr : r = √(x - h) * √(x + h))
+    (hL : L = if Real.pi / 2 ≤ θ then
+        if x ≤ y then [] else [((x - y) * (x + y) / (r - y * Real.cos θ), r)]
+      else if y ≤ x then [(y * Real.cos θ + r, r)]
+      else if x - h < 0 then []
+      else if x - h ≤ 0 then [(y * Real.cos θ, 0)]
+      else [(y * Real.cos θ + r, r), ((y - x) * (y + x) / (y * Real.cos θ + r), -r)]) :
+    L ≠ [] ∧
+      (if Real.pi / 2 ≤ θ then if x ≤ y then 0 else 1
+        else if y ≤ x then 1
+        else if x < y * Real.sin θ then 0
+        else if x = y * Real.sin θ then 1
+        else 2) ≠ 0 ∧
+      ∀ s α K, T s α K → ¬ (s i = x ∧ s j = y ∧ α i = θ) := by
+  have hpi := Real.pi_pos
+  simp only [Prod.mk.injEq] at hp
+  refine ⟨?_, ?_, ?_⟩
+  · rcases hp with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
+    · rw [hL, ite_eq_right (by linarith), ite_eq_left (by norm_num)]; simp
+    · rw [Real.sin_zero, mul_zero] at hh
+      rw [hL, hh, ite_eq_right (by linarith), ite_eq_right (by norm_num), ite_eq_right (by norm_num),
+        ite_eq_right (by norm_num)]; simp
+    · rw [hL, ite_eq_left (by linarith), ite_eq_right (by norm_num)]; simp
+  · rcases hp with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
+    · rw [ite_eq_right (by linarith), ite_eq_left (by norm_num)]; simp
+    · rw [Real.sin_zero, mul_zero, ite_eq_right (by linarith), ite_eq_right (by norm_num),
+        ite_eq_right (by norm_num), ite_eq_right (by norm_num)]; simp
+    · rw [ite_eq_left (by linarith), ite_eq_right (by norm_num)]; simp
+  · rintro s α K ht ⟨e1, e2, e3⟩
+    obtain ⟨-, p2, p3, -⟩ := Triangle.laws T hT s α K ht i j k hij hjk hki
+    obtain ⟨q1, -⟩ := Triangle.laws T hT s α K ht j k i hjk hki hij
+    rcases hp with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;> linarith

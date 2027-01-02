@@ -1,0 +1,22 @@
+== c3build: exit 0 ==
+⚠ [1906/1907] Built PerfectNumbersChallenge (1.2s)
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Algebra.Ring.Parity` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Data.Nat.Prime.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Data.Nat.Size` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.NumberTheory.Divisors` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean:9:8: declaration uses `sorry`
+warning: PerfectNumbersChallenge.lean:16:8: declaration uses `sorry`
+warning: PerfectNumbersChallenge.lean:23:8: declaration uses `sorry`
+warning: PerfectNumbersChallenge.lean:33:8: declaration uses `sorry`
+warning: PerfectNumbersChallenge.lean:53:8: declaration uses `sorry`
+warning: PerfectNumbersChallenge.lean:71:8: declaration uses `sorry`
+⚠ [1907/1907] Ran PerfectNumbersChallenge:irArts
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Algebra.Ring.Parity` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Data.Nat.Prime.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.Data.Nat.Size` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: PerfectNumbersChallenge.lean: imports `Mathlib.NumberTheory.Divisors` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (1907 jobs).
+
+== c3export0: exit 0 ==

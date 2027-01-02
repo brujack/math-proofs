@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "by\n  norm_num", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 474, "wall_s": 28.195, "proof": "by\n  norm_num", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

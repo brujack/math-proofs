@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "by\n  intro h\n  have h1 := h.mp (by norm_num)\n  norm_num at h1", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 781, "wall_s": 30.551, "proof": "by\n  intro h\n  have h1 := h.mp (by norm_num)\n  norm_num at h1", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

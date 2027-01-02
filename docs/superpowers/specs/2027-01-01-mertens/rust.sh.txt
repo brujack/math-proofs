@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Compares the real fast.rs, sieve.rs and walk.rs of the math repo with the formulas of the theorems
+# (spec 2027-01-01-mertens-design, R12). It needs rustc, patch and python3, and no crate.
+# Usage: git clone https://github.com/brujack/math.git <math>
+#        bash rust.sh.txt <math> <empty directory>
+set -u
+commit=3f301890fe219889831cf4f76289b813873e08ed
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+math="$(cd "${1:?the math checkout}" && pwd)" || exit 1
+cd "${2:?an empty directory}" || exit 1
+if [ -n "$(ls -A)" ]; then printf 'FAIL: %s is not empty\n' "${PWD}"; exit 1; fi
+for name in fast sieve walk; do
+  git -C "${math}" show "${commit}:mertens/mertens-rs/src/${name}.rs" > "${name}.rs" || exit 1
+done
+# sieve.rs runs as it is. fast.rs and walk.rs get a function that prints, and nothing else changes.
+patch -s fast.rs "${here}/rust-fast.patch.txt" || exit 1
+patch -s walk.rs "${here}/rust-walk.patch.txt" || exit 1
+cp "${here}/rust-pieces.rs.txt" pieces.rs || exit 1
+for name in pieces walks; do
+  cp "${here}/rust-${name}-main.rs.txt" "main_${name}.rs" || exit 1
+  rustc --edition 2024 -O -o "run_${name}" "main_${name}.rs" 2> "${name}.warnings" || { cat "${name}.warnings"; exit 1; }
+  "./run_${name}" > "${name}.out" || exit 1
+done
+printf 'math %s\n' "${commit}"
+rustc --version
+sha256sum pieces.out walks.out
+python3 -I "${here}/rust-pieces-compare.py.txt" pieces.out || exit 1
+python3 -I "${here}/rust-walks-compare.py.txt" walks.out || exit 1

@@ -1,0 +1,46 @@
+     924 below the root the program reads beyond its table
+    7461 fast
+       1 fast_below_root
+       1 first row
+   17554 fits
+     163 hypotheses of pieces give M(x), u below the root
+    1337 hypotheses of pieces give M(x), u from the root on
+    2822 hypotheses of pieces, by i, against the copy of Rust
+   15096 hypotheses of pieces, by pairs, against the copy of Rust
+    3000 hypotheses of walk, the record after every block
+    3000 hypotheses of walk_pieces
+   94999 icbrt
+    6001 icbrt in Rust
+     399 line
+       1 line for 0
+    3001 mertens
+  717359 no pair twice
+   40696 pieces
+  163536 pieces by i
+  702263 pieces by pairs
+     300 pieces, any split
+     300 pieces, any way
+       1 pieces_short_table
+   94999 rounded float less than 1 away
+     400 scores
+     202 sieve
+    2998 sieve_limit
+       1 small values
+   44850 small_terms, both ways
+     924 table_enough
+       1 the pieces at x = 12, u = 2, where the fast way fails
+   41297 the start after the last piece
+    1500 walk
+    1500 walk_pieces
+    1476 walks whose highest or lowest place is not the first
+     526 walks whose highest ratio is below 0
+       1 wrong bound of a piece is caught
+       1 wrong first k is caught
+       1 wrong join is caught
+       1 wrong line is caught
+       1 wrong sieve without marks is caught
+       1 wrong skip below 0 is caught
+       1 wrong weight is caught
+       1 wrong: no step down is caught
+       1 wrong: no turned sign is caught
+1103097 checks passed

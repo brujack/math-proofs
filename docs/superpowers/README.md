@@ -51,7 +51,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `pfactor`: the factors multiply back to the number in rising order, and what "prime" means above the proved range | [spec](specs/2027-01-01-pfactor-design.md) | Draft, in review |
 | 2027-01-01 | `clique`: the search for the largest clique, with any number of threads, and real cube tilings that refute Keller in every dimension from 8 on | [spec](specs/2027-01-01-clique-design.md) | Draft, in review |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; all proved, PR1 in progress |
-| 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Approved; its proofs follow those of `amicable` |
+| 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Approved; all proved, PR1 in progress |
 | 2027-01-01 | `mertens`: the sum of the scores of 1 to x, the fast way to it, two sieves and a walk that misses no record | [spec](specs/2027-01-01-mertens-design.md) | Approved; PR1 merged (math-proofs#92); PR2 (audit) in progress |
 | 2027-01-01 | `primepi`: four ways to count the primes up to x, each proved as the program does it | [spec](specs/2027-01-01-primepi-design.md) | Approved; PR1 merged (math-proofs#94); PR2 (audit) in progress |
 | 2027-01-01 | `descartes`: four circles that touch, and a walk that meets each circle once | [spec](specs/2027-01-01-descartes-design.md) | Done: PR1 math-proofs#90, PR2 math-proofs#91, records math-proofs#93 |

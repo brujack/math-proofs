@@ -1,0 +1,91 @@
+Collatz.stays_positive 1 ok
+Collatz.halving_follows 1 ok
+Collatz.circle 1 ok
+Collatz.length_one 1 ok
+Collatz.length_next 1 ok
+Collatz.back_fill 1 ok
+Collatz.back_fill_past_one 1 ok
+Collatz.fill_entry 1 ok
+Collatz.fill_keeps 1 ok
+Collatz.fill_first 1 ok
+Collatz.turn 1 ok
+Collatz.turn_without_one 1 ok
+Collatz.table 1 ok
+Collatz.table_broken_off 1 ok
+Collatz.table_too_short 1 ok
+Collatz.stops_early 1 ok
+Collatz.finishes 1 ok
+Collatz.record_loop 1 ok
+Collatz.records 1 ok
+Collatz.highest 1 ok
+Collatz.highest_from_one 1 ok
+Collatz.fill_same 1 ok
+Collatz.overflow_wide 1 ok
+Collatz.overflow_walk 1 ok
+Collatz.overflow 1 ok
+Collatz.overflow_on_walk 1 ok
+Collatz.rust_run 1 ok
+Collatz.rust_records 1 ok
+Collatz.rust_finishes 1 ok
+Collatz.rust_met 1 ok
+Collatz.rust_too_narrow 1 ok
+Collatz.rust_list_too_long 1 ok
+Collatz.count_on 1 ok
+Collatz.count_on_gives_up 1 ok
+Collatz.count_one_way 1 ok
+Collatz.lengths 1 ok
+Collatz.climbs 1 ok
+Collatz.overflow_met 1 ok
+Collatz.counts_end 1 ok
+Collatz.home_to_1000 1 ok
+Collatz.loop_to_250 1 ok
+Collatz.loop_to_500 1 ok
+Collatz.loop_to_750 1 ok
+Collatz.loop_to_1000 1 ok
+Collatz.records_to_1000 1 ok
+final Collatz.stays_positive ok engine=opus
+final Collatz.halving_follows ok engine=opus
+final Collatz.circle ok engine=opus
+final Collatz.length_one ok engine=opus
+final Collatz.length_next ok engine=opus
+final Collatz.back_fill ok engine=opus
+final Collatz.back_fill_past_one ok engine=opus
+final Collatz.fill_entry ok engine=opus
+final Collatz.fill_keeps ok engine=opus
+final Collatz.fill_first ok engine=opus
+final Collatz.turn ok engine=opus
+final Collatz.turn_without_one ok engine=opus
+final Collatz.table ok engine=opus
+final Collatz.table_broken_off ok engine=opus
+final Collatz.table_too_short ok engine=opus
+final Collatz.stops_early ok engine=opus
+final Collatz.finishes ok engine=opus
+final Collatz.record_loop ok engine=opus
+final Collatz.records ok engine=opus
+final Collatz.highest ok engine=opus
+final Collatz.highest_from_one ok engine=opus
+final Collatz.fill_same ok engine=opus
+final Collatz.overflow_wide ok engine=opus
+final Collatz.overflow_walk ok engine=opus
+final Collatz.overflow ok engine=opus
+final Collatz.overflow_on_walk ok engine=opus
+final Collatz.rust_run ok engine=opus
+final Collatz.rust_records ok engine=opus
+final Collatz.rust_finishes ok engine=opus
+final Collatz.rust_met ok engine=opus
+final Collatz.rust_too_narrow ok engine=opus
+final Collatz.rust_list_too_long ok engine=opus
+final Collatz.count_on ok engine=opus
+final Collatz.count_on_gives_up ok engine=opus
+final Collatz.count_one_way ok engine=opus
+final Collatz.lengths ok engine=opus
+final Collatz.climbs ok engine=opus
+final Collatz.overflow_met ok engine=opus
+final Collatz.counts_end ok engine=opus
+final Collatz.home_to_1000 ok engine=opus
+final Collatz.loop_to_250 ok engine=opus
+final Collatz.loop_to_500 ok engine=opus
+final Collatz.loop_to_750 ok engine=opus
+final Collatz.loop_to_1000 ok engine=opus
+final Collatz.records_to_1000 ok engine=opus
+completeness ok

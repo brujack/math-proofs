@@ -1,0 +1,52 @@
+{
+  "title": "The Collatz walk: a list of lengths and its record holders",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "Think of a number. If it is even, halve it. If it is odd, multiply it by 3 and add 1. Do the same with the result, and go on: 6, 3, 10, 5, 16, 8, 4, 2, 1. This takes 8 steps down to 1. Does every number come down to 1? Nobody knows. This question is the Collatz conjecture. Nothing on this page proves it, and nothing on this page assumes it. The question is named after the German mathematician Lothar Collatz, who told others about problems of this kind. Jeffrey Lagarias writes in his survey that its exact origin is obscure. Computers have checked that every number up to 2^71 comes down to 1, as David Barina reported in 2025. Two programs in the author's `math` repository, one in Python and one in Rust, count the steps for every number up to a limit. They write down the record holders: the numbers that take more steps than every smaller number. Up to 30 these are 1, 2, 3, 6, 7, 9, 18, 25 and 27. The number 27 takes 111 steps. The programs do not walk every step. They keep a list of the numbers of steps that they know already, and a walk stops at the first number on that list. This is a well-known way of saving work, and it is not ours. We claim no new mathematics. What we add is a proof, checked by machine, that this way of counting gives the right numbers of steps and the right record holders. These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. Others have written formal proofs about the Collatz walk. We searched the web on 2 January 2027. One Lean project, `terras_density_one`, reports a proof of Riho Terras's theorem: the numbers that come below their start at some time have density 1, which means almost all numbers in one exact sense. Another, `msharpe248/collatz`, reports that no fixed number of steps is enough to bring every number below its start. We have not checked either of them. We found none about a program that keeps such a list, which does not show that there is none. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. The operator of this repository, Bruce Jackson, reviewed what the statements mean, but not the mathematics of the proofs. Beside the five theorems below are forty more that the model also proved. Eight of them show what goes wrong without a condition. Mathlib, the library that these proofs build on, has nothing about the Collatz walk.",
+  "statements": {
+    "Collatz": {
+      "heading": "The list is right, and the result has exactly the record holders",
+      "text": "One step takes n to n/2 when n is even, and to 3n + 1 when n is odd. The length of n is the number of steps until the walk from n is at 1 for the first time. A number that never comes to 1 would have no length. N is the limit: the list has a place for each number up to N. How the list is kept: at first only the number 1 has an entry. Then 1, 2, 3 and so on take their turns. On its turn a number walks until it meets a number up to N that has an entry. Then a loop goes back along the way and gives each number passed an entry, one more at each step back. Numbers above N are counted, but have no place in the list. An entry is the length plus 1, so that 0 can mean \"not known yet\". `table`, for the Python program: after every turn each entry that is not 0 is the true length plus 1, and every number that had its turn has an entry. The entry of the number whose turn it was is the entry where its walk stopped plus the number of steps that it walked. This also holds for a run that is not over, as far as it has come. `finishes`, for the Python program: there is a finished run over the numbers from 1 to N exactly when every one of them comes down to 1. So a finished run shows that they all do. `records`, for the Python program: the result of a finished run has the pair (n, k) exactly when n is a number from 1 to N, k is its length, and every smaller number from 1 on has a length below k. A number that only reaches the length of an earlier one is left out. The result is in increasing order. `rust_records`, for the Rust program: its numbers have 64 bits. Where 3n + 1 does not fit, it walks on in 128 bits without looking at the list, until a number fits again, and puts a placeholder into the path for each number passed, so that the count stays right. The theorem has two conditions: N + 1 is below 2^64, and no walk from a number up to N ever reaches 2^128. Then for every finished run the list was right after every turn, and the result has exactly the record holders, as in `records`. The theorem is stated for any two word sizes, and these two are the ones of the program. `records_to_1000`, for the Python program: the result of a finished run over 1 to 1,000 is the published list of 20 record holders, from 1 with 0 steps to 871 with 178. That such a run exists is another theorem of the project. The first three hold for any rule that leads from one number to the next, not only for this one. They are about the way of keeping the list.",
+      "note": "The Collatz conjecture is open. It is neither proved nor used here. Where a theorem needs that the walks end, this is a condition in its statement. The theorems are about the method, and not about the programs' code. That the code follows the method is tested, not proved. Neither program uses threads. For a limit such as 10^12, the largest that the Rust program takes, `rust_records` rests on two things that this project does not prove: that no walk reaches 2^128, and that the run ends. The theorem says what the result is if both hold. For the first, a table in the On-Line Encyclopedia of Integer Sequences, A006885, gives the highest point of all walks that start at or below 10^12 as 400,558,740,821,250,122,033,728, which is about 2^78.4. A program that was run for this project tried all these starts and found the same. That is a calculation, and not a proof. With the real 64 and 128 bits we show a finished run only up to 30, and no walk in it needs the 128 bits. For the way through 128 bits there is a theorem about one walk, that of 12,327,829,503, which passes 2^64. Which numbers are the record holders is proved only up to 1,000, and for the Python program's way of counting. That 837,799 takes 524 steps is proved. That it is the last record holder up to a million is what the programs print, and is not a theorem here. An entry of the list has 32 bits in both programs, and is a number of any size in the theorems. The Python program starts its search for records from minus infinity, and the theorems start from -1, as the Rust program does. No length is below 0, so this changes nothing, but no theorem says so. Nothing is said about the running time or the memory.",
+      "challenge_sha256": "9f1706b3d021228471ed54c84af4fe7d71f4e52140ec065c720dadb0e8ae8362"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the collatz project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/collatz"
+    },
+    {
+      "title": "J. C. Lagarias, The 3x + 1 problem and its generalizations, American Mathematical Monthly 92, 1985",
+      "url": "https://doi.org/10.1080/00029890.1985.11971528"
+    },
+    {
+      "title": "D. Barina, Improved verification limit for the convergence of the Collatz conjecture, Journal of Supercomputing 81, 2025",
+      "url": "https://doi.org/10.1007/s11227-025-07337-0"
+    },
+    {
+      "title": "The On-Line Encyclopedia of Integer Sequences, A006885: the highest points of the walks; their starts are A006884",
+      "url": "https://oeis.org/A006885"
+    },
+    {
+      "title": "The On-Line Encyclopedia of Integer Sequences, A006577: the numbers of steps used in the sanity theorems",
+      "url": "https://oeis.org/A006577"
+    },
+    {
+      "title": "The On-Line Encyclopedia of Integer Sequences, A006877: the record holders; their numbers of steps are A006878",
+      "url": "https://oeis.org/A006877"
+    },
+    {
+      "title": "terras_density_one: a Lean project that reports a proof of Terras's theorem",
+      "url": "https://github.com/lechmazur/terras_density_one"
+    },
+    {
+      "title": "msharpe248/collatz: another Lean project about the walk",
+      "url": "https://github.com/msharpe248/collatz"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

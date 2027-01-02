@@ -1,0 +1,71 @@
+{
+  "family": "mertens",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "1d666b57574ef3cac4cf52442cc5e15cf7d65a3c",
+  "subdir": "mertens",
+  "module_prefix": "Mertens",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Mertens"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Mertens",
+      "config": "comparator.json",
+      "config_sha256": "c2b80aa825e57081a420cbb01fe47325d1f5451c54e5780ed1e72c538e0cd8fc",
+      "challenge": "challenge/MertensChallenge.lean",
+      "challenge_sha256": "d86c31a526db79aa1793308a702477034395e92f1041ef091cbbbf3e8e50df61",
+      "challenge_module": "MertensChallenge",
+      "solution_module": "Mertens",
+      "theorem_names": [
+        "Mertens.line",
+        "Mertens.fast",
+        "Mertens.sieve",
+        "Mertens.scores",
+        "Mertens.walk",
+        "Mertens.walk_pieces",
+        "Mertens.pieces"
+      ],
+      "targets": "audits/mertens/Mertens.targets.txt"
+    }
+  ],
+  "sanity": "audits/mertens/Sanity.lean",
+  "sanity_theorems": [
+    "tables_agree",
+    "scores_published",
+    "places_published",
+    "line_unfold",
+    "fast_unfold",
+    "sieve_unfold",
+    "scores_unfold",
+    "walk_unfold",
+    "walk_pieces_unfold",
+    "pieces_unfold",
+    "line_applied",
+    "root_is",
+    "fast_numbers",
+    "fast_applied",
+    "fast_can_run",
+    "sieve_numbers",
+    "sieve_applied",
+    "scores_applied",
+    "ratios",
+    "only_95",
+    "walk_numbers",
+    "walk_applied",
+    "top_is",
+    "walk_pieces_numbers",
+    "walk_pieces_applied",
+    "pieces_numbers",
+    "joined_root",
+    "pieces_can_run",
+    "pieces_applied"
+  ],
+  "manifest": "lake-manifest.json"
+}

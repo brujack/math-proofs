@@ -1,0 +1,133 @@
+import MaxClique.Basic
+import Mathlib.Tactic
+
+/-!
+No theorem of MaxClique has conditions that cannot hold together. Two independent checks.
+
+1. `search_part` and `dice_part` apply every theorem that has conditions on a function, graph, list or relation to real
+   objects: for every graph and every `n`, and for the dice with 8, 4, 3 and 2 spots. So their conditions hold there.
+2. `#eval tryFalse` takes the conditions of each theorem alone and lets `omega`, `simp_all`, `aesop` and `grind` try to
+   prove `False` from them. It must report no success. It also checks itself on two lemmas with conditions that contradict.
+
+Run: lake env lean not-empty.lean   (a copy with this name, in a checkout where MaxClique is built)
+-/
+
+open MaxClique
+
+theorem search_part (n : ℕ) (G : SimpleGraph ℕ) : True := by
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := search_possible n G
+  have hci := class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQn := fun C => (hci C).2.2
+  have hQi := fun C => (hci C).2.1
+  have hKp := colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range n).Nodup := List.nodup_range
+  have := seed_clique H Z hZ₀ hZ (List.range n)
+  have := colours_rise Q K hQs hQn hK₀ hK 0 (List.range n)
+  have := colour_classes H Q K hQs hQn hQi hK₀ hK 0 (List.range n)
+  have := fun A B v c h => prefix_bound H Q K hQ₀ hQ hK₀ hK (List.range n) A B v c h {v} (by simp) (by simp)
+  have := root_bound H Q K hQ₀ hQ hK₀ hK (List.range n) hn ∅ (by simp) (by simp)
+  have := node H Q K S hQ₀ hQ hK₀ hK hS₁ hS₂ hS₃ hS₄ (List.range n) (K 0 (List.range n)) [] (List.range n) [] []
+    (Z (List.range n)) hn (by simp) hn (fun u => (hKp _ hn).mem_iff.symm) (by simp)
+  have := turn n H K S hKp hS₀ hS₁ hS₂ hS₃ hS₄ [(K 0 (List.range n), List.range n)] [] [] (by simp) (by
+    intro A L C F' h
+    rcases A with _ | ⟨a, A⟩
+    · simp only [List.nil_append, List.cons.injEq, Prod.mk.injEq] at h
+      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+      exact ⟨by simp, by simp, by simp, by simp, hn, (hKp _ hn).nodup_iff.2 hn, fun u => (hKp _ hn).mem_iff.1⟩
+    · simp at h)
+  have := always_clique n H Z K S hZ₀ hZ hKp hS₀ hS₁ hS₂ hS₃ hS₄ 5
+  have := relabel n G H m hm hm' hH
+  have := search_ends n G H m Z Q K S hm hm' hH hZ₀ hZ hQ₀ hQ hK₀ hK hS₀ hS₁ hS₂ hS₃ hS₄
+  have := proven_optimal n G H m Z Q K S hm hm' hH hZ₀ hZ hQ₀ hQ hK₀ hK hS₀ hS₁ hS₂ hS₃ hS₄ 5 _ _ _ rfl
+  have := threads n G H m Z Q K D O M hm hm' hH hZ₀ hZ hQ₀ hQ hK₀ hK hM hD₀ hD hDb hO
+  have hts := tree_sound n H K D hKp hD
+  have := offers_finite n H K D hKp hD
+  have hg := offers_grow O (Z (List.range n))
+  have := tree_bound H Q K D (M O.length).length hQ₀ hQ hK₀ hK (fun R C h => (hts R C h).1) (by
+    intro R C A v c B h h'
+    have hMO : M O.length = O.foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n)) := by
+      rw [hM, List.take_length]
+    rcases hDb R C A v c B h h' with ⟨j, hj⟩ | ⟨e1, e2⟩ | e
+    · left; rw [hMO]; rw [hM] at hj; exact hj.trans (hg.2.2 j)
+    · right; left; refine ⟨e1, ?_⟩; rw [hMO]; simpa using hg.2.1 _ e2
+    · exact Or.inr (Or.inr e)) [] (List.range n) hD₀
+  have := threads_possible n H Z K hKp
+  have := colouring_exists Q hQs hQn
+  obtain ⟨m', -, h, -⟩ := renumbering_exists n G
+  have := renumbering n m' h
+  obtain ⟨R5, hR5⟩ := ring_exists
+  let j : DecidableRel R5.Adj := Classical.decRel _
+  obtain ⟨-, Q5, K5, -, -, hQ5, hK5, -⟩ := methods_exist R5
+  have := five_in_a_ring R5 Q5 K5 hR5 hQ5.1 hQ5.2 hK5.1 hK5.2
+  trivial
+
+theorem dice_part : True := by
+  obtain ⟨K₂, h₂⟩ := keller_graph_exists 2
+  obtain ⟨K₃, h₃⟩ := keller_graph_exists 3
+  obtain ⟨K₄, h₄⟩ := keller_graph_exists 4
+  obtain ⟨K₁, h₁⟩ := keller_graph_exists 1
+  obtain ⟨K, hK⟩ := keller_graph_exists 8
+  obtain ⟨K₉, h₉⟩ := keller_graph_exists 9
+  obtain ⟨s, hs⟩ := eight_spots K hK
+  have := keller_small K₂ K₃ K₄ h₂ h₃ h₄
+  have := one_spot K₁ h₁
+  have := keller_at_most 8 K hK s hs.1
+  have := next_dimension 8 (by norm_num) K K₉ hK h₉ 256 s hs
+  have := tiling_of_dice 8 K hK s hs
+  have := dice_numbers 8 K hK
+  have := start_at_zero 8 256 K hK (by norm_num) s hs
+  have := numbers_of_dice 8 K hK _ fun _ _ => rfl
+  have := one_in_each_block 8 K hK s hs fun _ => true
+  have := dice_halves 8 256 K hK _ _ (by decide +kernel) (by decide +kernel) (by decide +kernel) first_half second_half
+    both_halves
+  have h := two_and_three_spots _ fun _ _ => rfl
+  have := no_larger 3 5 K₃ h₃ _ _ (fun _ _ => rfl) (fun _ => rfl) h.2
+  have := no_full_set 4 K₄ h₄ _ _ [1, 2, 4, 8, 3, 5, 6, 9, 10, 12, 7, 11, 13, 14, 15] (fun _ _ => rfl) (fun _ => rfl)
+    (by decide) (by decide) (four_spots _ fun _ => rfl)
+  have := keller_line _ (boxes_in_rows 1 le_rfl).1
+  have := keller_from_eight 9 (by norm_num) K₉ h₉
+  trivial
+
+theorem trap_one (n : ℕ) (h : n < 3) (h' : 5 < n) : n = 7 := by omega
+theorem trap_two (f : ℕ → ℕ) (h : ∀ n, f n = n + 1) (h' : f 2 = 7) : f 0 = 0 := by simp_all
+
+open Lean Meta Elab Tactic in
+def tryFalse : TermElabM Unit := do
+  let env ← getEnv
+  let names := env.constants.fold (init := #[]) fun a n c =>
+    if (n.getPrefix == `MaxClique && !n.isInternalDetail || n == `trap_one || n == `trap_two) && (c matches .thmInfo _)
+      then a.push n else a
+  let tactics := #[("omega", ← `(tactic| omega)), ("simp_all", ← `(tactic| simp_all)), ("aesop", ← `(tactic| aesop)),
+    ("grind", ← `(tactic| grind))]
+  let mut tried : Nat := 0
+  let mut without : Nat := 0
+  for n in names.qsort Name.lt do
+    let type := (← getConstInfo n).type
+    let r ← forallTelescope type fun xs _ => do
+      let ps ← xs.filterM fun x => do isProp (← inferType x)
+      if ps.isEmpty then return none
+      let mut won := #[]
+      for (s, t) in tactics do
+        let saved ← saveState
+        let ok ← try
+            withOptions (fun o => maxHeartbeats.set o 20000) <| withCurrHeartbeats do
+              let g ← mkFreshExprMVar (mkConst ``False)
+              let left ← Tactic.run g.mvarId! (evalTactic t)
+              pure left.isEmpty
+          catch _ => pure false
+        saved.restore
+        if ok then won := won.push s
+      return some won
+    match r with
+    | none => without := without + 1
+    | some won =>
+      tried := tried + 1
+      unless won.isEmpty do logInfo m!"{n}: FALSE follows from its conditions, by {won}"
+  logInfo m!"{names.size} theorems: {tried} with conditions, {without} without"
+
+set_option maxHeartbeats 0 in
+#eval tryFalse
+#print axioms search_part
+#print axioms dice_part

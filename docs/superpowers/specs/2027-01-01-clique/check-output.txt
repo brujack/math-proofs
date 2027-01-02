@@ -1,0 +1,26 @@
+wrong variant caught on 308 graphs: class keeps joined vertices
+wrong variant caught on 373 graphs: colours start one too low
+wrong variant caught on 61 graphs: refuses one too early
+wrong variant caught on 109 graphs: child keeps strangers
+wrong variant caught on 3 graphs: drops the joined ones
+wrong variant caught on 6 graphs: path not cut
+wrong variant caught: dice that differ on one spot only
+wrong variant caught: one colour of the 256 dice changed
+wrong variant caught: 255 dice leave holes
+   3087 bound reached before the end
+   2467 ended before the time was over
+    592 graphs compared with the Rust core
+    592 graphs searched
+    245 one below the limit, not proven
+ 130816 pairs of 512 dice with nine spots
+  69904 pairs of dice
+  32640 pairs of dice without a shared face
+  32640 pairs of the 256 dice
+    400 points in exactly one cube
+    100 points of nine dimensions in exactly one cube
+    290 stopped early, not proven
+      3 stopped early, proven by the colours
+   1776 threaded runs
+  32978 threads: branches refused
+    631 threads: offers
+all checks passed

@@ -49,6 +49,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `prime`: every prime up to a limit, once and in order, by the sieve in pages | [spec](specs/2027-01-01-prime-design.md) | Approved; its proofs follow those of `twin-primes` |
 | 2027-01-01 | `goldbach`: the sieve and the search that finds every way to write a number as two primes, and the two odd numbers that are not a prime plus twice a square | [spec](specs/2027-01-01-goldbach-design.md) | Draft, in review |
 | 2027-01-01 | `pfactor`: the factors multiply back to the number in rising order, and what "prime" means above the proved range | [spec](specs/2027-01-01-pfactor-design.md) | Draft, in review |
+| 2027-01-01 | `clique`: the search for the largest clique, with any number of threads, and real cube tilings that refute Keller in every dimension from 8 on | [spec](specs/2027-01-01-clique-design.md) | Draft, in review |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; the worker is proving it |
 | 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Approved; its proofs follow those of `amicable` |
 | 2027-01-01 | `mertens`: the sum of the scores of 1 to x, the fast way to it, two sieves and a walk that misses no record | [spec](specs/2027-01-01-mertens-design.md) | Approved; PR1 merged (math-proofs#92); PR2 (audit) in progress |
